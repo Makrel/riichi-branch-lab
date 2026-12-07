@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Riichi Branch Lab</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-mark">RIICHI</div>
+      <div>
+        <h1>Branch Lab</h1>
+        <p>Анализ альтернативных исходов настоящих игр</p>
+      </div>
+    </div>
+    <div class="header-status" id="header-status">Загрузка…</div>
+  </header>
+
+  <div class="app-layout">
+    <aside class="sidebar">
+      <section class="panel download-panel">
+        <h2>Скачать запись</h2>
+        <p class="muted">Ссылка Tenhou: <code>tenhou.net/0/?log=…</code></p>
+        <form id="download-form">
+          <input id="download-url" type="url" placeholder="https://tenhou.net/0/?log=…" required>
+          <button class="primary" type="submit">Скачать лог</button>
+        </form>
+        <p class="fineprint">Tenhou — по ссылке. Mahjong Soul — через блок ниже: один раз установите userscript, затем открывайте ссылку кнопкой. Поддерживаются только логи на 4 игроков; санма (3 игрока) отклоняется.</p>
+      </section>
+
+      <section class="panel download-panel">
+        <h2>Mahjong Soul</h2>
+        <p class="muted">Реплей откроется в залогиненном браузере; userscript сам отправит лог сюда.</p>
+        <form id="mjs-open-form">
+          <input id="mjs-url" type="url" placeholder="https://game.maj-soul.com/1/?paipu=…" required>
+          <button class="primary" type="submit">Открыть и импортировать</button>
+        </form>
+        <div class="mjs-actions">
+          <label class="file-button">Загрузить JSON<input id="mjs-file" type="file" accept=".json,application/json"></label>
+          <a class="ghost-link" href="/userscripts/majsoul-branchlab.user.js" target="_blank" rel="noopener noreferrer">Установить userscript</a>
+        </div>
+        <p class="fineprint" id="mjs-status">Пароли и токены Mahjong Soul не используются: отправляется только открытый реплей.</p>
+        <p class="fineprint" id="mjs-untested">Функционал пока не тестировался на реальном сервере Mahjong Soul.</p>
+      </section>
+
+      <section class="panel games-panel">
+        <div class="section-heading">
+          <h2>Игры</h2>
+          <span class="count" id="games-count">0</span>
+        </div>
+        <div id="games-list" class="games-list"></div>
+      </section>
+
+      <section class="panel compliance-panel">
+        <div class="section-heading">
+          <h2>Соответствие школы</h2>
+          <span class="count" id="compliance-count">—</span>
+        </div>
+        <p class="muted compliance-note" id="compliance-note">Откройте игру, чтобы рассчитать все ходы всех раздач.</p>
+        <div id="compliance-list" class="compliance-list"></div>
+        <button id="refresh-compliance" class="ghost compliance-refresh" type="button" title="Пересчитать все ходы с текущими порогами">↻ Пересчитать</button>
+      </section>
+
+      <section class="panel legend-panel">
+        <h2>Обозначения</h2>
+        <div class="legend-row"><span class="badge fact">ФАКТ</span> ветка из реальной записи</div>
+        <div class="legend-row"><span class="badge alt">ВЕТКА</span> альтернативный выбор</div>
+        <div class="legend-row"><span class="tile mini"><img id="legend-tile-image" src="/assets/tiles/Regular/Pin5-Dora.png" alt=""></span> красная пятёрка</div>
+        <div class="legend-row"><span class="wind">E S W N</span> ветры; P F C — драконы</div>
+        <div class="legend-row"><a href="https://github.com/FluffyStuff/riichi-mahjong-tiles" target="_blank" rel="noopener noreferrer">Изображения тайлов: FluffyStuff (CC0)</a></div>
+        <details class="school-legend">
+          <summary>Значки школ и состояний</summary>
+          <div id="legend-items"></div>
+        </details>
+      </section>
+    </aside>
+
+    <main class="main-content">
+      <section class="panel game-toolbar">
+        <div class="game-title-block">
+          <div class="eyebrow" id="game-id">Игра не выбрана</div>
+          <h2 id="game-title">Выберите запись слева</h2>
+          <a id="source-link" class="source-link" target="_blank" rel="noopener noreferrer" hidden></a>
+        </div>
+        <div class="toolbar-controls">
+          <label>Раунд
+            <select id="round-select"></select>
+          </label>
+          <label>Игрок внизу
+            <select id="focus-select"></select>
+          </label>
+          <label class="check-label">
+            <input id="show-hands" type="checkbox" checked>
+            Показывать все руки
+          </label>
+          <label class="check-label" title="Вариант набора тайлов: Regular или Black">
+            <input id="black-tiles" type="checkbox">
+            Чёрные тайлы
+          </label>
+        </div>
+        <div id="round-tabs" class="round-tabs"></div>
+      </section>
+
+      <section class="panel player-paths-panel" id="player-paths-panel">
+        <div class="paths-header">
+          <div>
+            <span class="eyebrow">Пути игроков</span>
+            <h3>Линии стены, объявления и текущий просмотр</h3>
+          </div>
+          <div class="paths-legend">
+            <span class="legend-dot p0">P1</span>
+            <span class="legend-dot p1">P2</span>
+            <span class="legend-dot p2">P3</span>
+            <span class="legend-dot p3">P4</span>
+            <span class="paths-hint">правый кружок — фактический владелец взятия; левый кружок — владелец в пути разбора; сплошная линия — фактический порядок ходов; золотой пунктир — путь текущего разбора; приглушённые тайлы — будущие взятия; кольцо — текущая стена; ★ — вероятное объявление; клик по взятию — переход к кадру или назад по ветке</span>
+          </div>
+        </div>
+        <div class="paths-status" id="paths-status"></div>
+        <div class="paths-scroll">
+          <div class="paths-canvas" id="player-paths"></div>
+        </div>
+        <div class="paths-notes" id="paths-notes"></div>
+
+      </section>
+
+      <div class="workspace">
+        <section class="panel table-panel">
+          <div class="table-topline">
+            <div>
+              <span class="eyebrow">Текущее решение</span>
+              <h3 id="decision-title">—</h3>
+            </div>
+            <div class="table-badges">
+              <span class="badge fact" id="branch-badge">ФАКТ</span>
+              <span class="badge neutral" id="turn-badge">Ход —</span>
+              <span class="badge state-badge" id="state-badge" title="Консенсус режимов школ">Состояние —</span>
+            </div>
+          </div>
+          <div class="mahjong-table" id="mahjong-table">
+            <div class="table-center">
+              <div class="center-plaque">
+                <div class="round-wind" id="round-wind">E1</div>
+                <div class="center-scores" id="center-scores"></div>
+                <div class="center-meta">
+                  <span id="honba"></span>
+                  <span id="kyotaku"></span>
+                  <span><strong id="wall-count">0</strong> в стене</span>
+                </div>
+              </div>
+              <div class="dora-row" id="dora-row"></div>
+            </div>
+            <div class="discard-zone discard-bottom" data-discard="bottom"></div>
+            <div class="discard-zone discard-right" data-discard="right"></div>
+            <div class="discard-zone discard-top" data-discard="top"></div>
+            <div class="discard-zone discard-left" data-discard="left"></div>
+            <div class="seat seat-bottom" data-seat="bottom"></div>
+            <div class="seat seat-right" data-seat="right"></div>
+            <div class="seat seat-top" data-seat="top"></div>
+            <div class="seat seat-left" data-seat="left"></div>
+            <div class="wall-edge wall-right" aria-hidden="true">
+              <div class="wall-backs" id="wall-right-backs"></div>
+              <span id="wall-right-label"></span>
+            </div>
+            <div class="wall-edge wall-bottom" aria-hidden="true">
+              <div class="wall-backs" id="wall-bottom-backs"></div>
+              <span id="wall-bottom-label"></span>
+            </div>
+          </div>
+          <div class="table-footer">
+            <span id="table-note">Аналитический режим: все руки видны.</span>
+            <span id="table-zoom" class="table-zoom" title="Ctrl+колесо над столом — масштаб только стола; двойной клик — 100%">масштаб 100%</span>
+            <span id="scores-line"></span>
+          </div>
+        </section>
+
+        <aside class="panel branch-panel">
+          <div class="section-heading">
+            <h3>Ветки решения</h3>
+            <span class="count" id="option-count">0</span>
+          </div>
+          <div id="options-list" class="options-list"></div>
+          <div class="branch-actions">
+            <button id="reset-branch" class="secondary" type="button">К фактической ветке</button>
+            <button id="copy-branch" class="ghost" type="button">Копировать путь</button>
+            <div id="branch-path" class="branch-path"></div>
+          </div>
+          <div id="result-card" class="result-card" hidden></div>
+        </aside>
+      </div>
+
+      <section class="panel evaluation-panel" id="evaluation-panel">
+        <div class="eval-header">
+          <div>
+            <span class="eyebrow" id="evaluation-title">Оценки ходов · школы</span>
+            <h3>Критерии исследования и допустимость сброса тайла</h3>
+          </div>
+          <div class="eval-legend">
+            <span class="verdict best">★ лучший</span>
+            <span class="verdict allowed">✓ допустим</span>
+            <span class="verdict risky">△ риск</span>
+            <span class="verdict forbidden">✕ запрещён</span>
+            <span class="count" id="evaluation-count"></span>
+          </div>
+        </div>
+        <div id="evaluation-table" class="evaluation-table"></div>
+        <p class="fineprint">Критерии взяты из исследования: сянтен/живое укэирэ, гарантированная цена и потенциал, форма в худшем развитии, ранг безопасности, запас анпай, угроза и место. Вердикты школ — сравнительная эвристика с настраиваемыми порогами, а не точный EV конкретного игрока. Наведите курсор на вердикт, чтобы увидеть режим и причину.</p>
+      </section>
+
+      <section class="panel thresholds-panel" id="thresholds-panel">
+        <details>
+          <summary>Пороги школ и состояний — меняются на лету <span id="thresholds-status"></span></summary>
+          <div class="thresholds-toolbar">
+            <span class="muted">Изменение порога сразу пересчитывает текущий кадр; статистика использует те же значения.</span>
+            <button id="reset-thresholds" class="ghost" type="button">Сбросить к значениям исследования</button>
+          </div>
+          <div id="thresholds-grid" class="thresholds-grid"></div>
+        </details>
+      </section>
+
+      <section class="panel timeline-panel">
+        <div class="timeline-controls">
+          <button id="prev-frame" class="icon-button" type="button" aria-label="Предыдущее решение">←</button>
+          <div class="timeline-main">
+            <div class="timeline-label">
+              <span id="frame-counter">0 / 0</span>
+              <span id="frame-description">—</span>
+            </div>
+            <input id="frame-slider" type="range" min="0" max="0" value="0">
+          </div>
+          <button id="next-frame" class="icon-button" type="button" aria-label="Следующее решение">→</button>
+        </div>
+        <select id="frame-select" class="frame-select"></select>
+      </section>
+
+      <section class="panel lower-panel">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="stats" role="tab">Статистика исходов</button>
+          <button class="tab" data-tab="rules" role="tab">Правила и метод</button>
+          <button class="tab" data-tab="log" role="tab">События лога</button>
+        </div>
+
+        <div class="tab-content" id="tab-stats">
+          <div class="stats-controls">
+            <label>Метод
+              <select id="stats-method">
+                <option value="schools">Школы (направленный перебор)</option>
+                <option value="exact">Точный перебор (все ходы)</option>
+              </select>
+            </label>
+            <label id="samples-label">Сэмплов стены
+              <input id="stats-samples" type="number" min="1" max="50" value="1">
+            </label>
+            <label id="nodes-label">Лимит узлов
+              <input id="stats-nodes" type="number" min="50" max="20000" value="400">
+            </label>
+            <label>Seed
+              <input id="stats-seed" type="number" value="42">
+            </label>
+            <button id="run-stats" class="primary" type="button">Рассчитать</button>
+          </div>
+          <p class="method-note" id="method-note">Равномерный выбор всех легальных действий; unseen wall перемешивается заново в каждом сэмпле. Это baseline, а не модель поведения людей.</p>
+          <div id="stats-result" class="stats-result"><div class="empty-state">Статистика ещё не рассчитана.</div></div>
+        </div>
+
+        <div class="tab-content" id="tab-rules" hidden>
+          <div class="rules-grid">
+            <article>
+              <h3>Базовая механика</h3>
+              <p>136 тайлов: три масти 1–9 по четыре экземпляра и семь почетных тайлов по четыре. В стандартной игре три красные пятёрки. Цель — собрать четыре комбинации и пару; для победы нужна хотя бы одна яку.</p>
+              <p>Особые руки — чиитоицу (семь пар) и кокуши-мусо (13 терминалов с ожиданием). Тайл можно сбрасывать, объявлять чи от предыдущего игрока, пон, кан или рон. Приоритет: рон → пон/кан → чи.</p>
+            </article>
+            <article>
+              <h3>Риичи, дора и фуритен</h3>
+              <p>Риичи объявляется в закрытом тэне на 1000 очков; после этого сбрасывать можно только только что взятный тайл. Риичи открывает ура-дору после победы: индикаторы ура берутся из записи Tenhou, а карточка победы показывает дора, красные пятёрки и ура отдельно.</p>
+              <p>Фуритен запрещает рон, но не цумо: он возникает после сброса тайла своего ожидания или после пропуска доступного рон. Временный фуритен действует до следующего цикла ходов.</p>
+            </article>
+            <article>
+              <h3>Подсчёт и завершение</h3>
+              <p>Стоимость руки определяется фу и хан: база = фу × 2^(хан+2), затем округление и множители дилера/недилера. От 5 хан обычно действуют пределы: манган, ханеман, байман, санбайман, якуман.</p>
+              <p>При полной вытяжке стены — перезадача; нотэн платит нотэн-баппу. Хонба увеличивает выплату, ставки риичи распределяются победителю. Кан открывает новую дору и тянет риншан-тайл; при этом последний тайл живой стены переходит в мёртвую, поэтому счётчик «в стене» уменьшается на один и при полной вытяжке доходит до нуля.</p>
+            </article>
+            <article>
+              <h3>Что именно считается</h3>
+              <p>Фактическая ветка восстанавливается прямо из XML Tenhou. Для альтернатив движок перечисляет легальные сбросы, риичи, цумо, чи, пон, каны, рон и отказы. Каны оцениваются как путь: объявление, взятие из мёртвой стены (риншан) и лучший сброс после него; новой дорой считается открытый индикатор кана. Закрытый кан не запрещает риичи, а прогноз в «Путях игроков» ветвится и по канам.</p>
+              <p>MJLOG не содержит полного порядка скрытой стены. Интерактивная ветка использует наблюдаемый порядок взятий и детерминированное заполнение остатка. Статистика «Школы» ветвится только по ходам, которые хотя бы одна школа или состояние считает лучшими; стена по умолчанию фиксирована, а при сэмплах больше 1 перемешивается только ненаблюдавшийся остаток. Точный перебор честно помечается неполным, если превышен лимит узлов.</p>
+              <p class="fineprint">Движок PyRiichi 0.1.1 имеет статус alpha; редкие пограничные яку и правила могут отличаться от Tenhou. Реальные итоговые очки берутся из лога, альтернативные — из движка.</p>
+            </article>
+            <article>
+              <h3>Укэирэ и шантен</h3>
+              <p>После каждого сброса считается шантен оставшихся 13 тайлов. Укэирэ — сумма копий тех типов, которые следующим взятием уменьшают шантен. Для каждого типа: 4 − свои тайлы − видимые сбросы − открытые сеты − индикаторы доры.</p>
+              <p>Сначала сравнивается шантен, затем укэирэ, затем качество формы после улучшения. Один тип не удваивается, если помогает нескольким блокам; красная пятёрка входит в те же четыре копии пятёрки.</p>
+            </article>
+            <article>
+              <h3>Двадцать восемь школ и шесть состояний</h3>
+              <p>Каждая школа исследования задаёт свой режим и правило допустимости: паёри (сянтен → живое укэирэ), первый удар Хориути, яку и форма, пороги Чибы 5200/7700, Инвестмаджонг, бетаори, чтения судзи/кабе, три режима, место, школа политики Нэматы, шантен-лестница, zeRo (18 судзи), ASAPIN (число атакующих), Кавамура (тип задачи), Фукути (четыре параметра), akochan (EV-флаги), китайский цикл (фазовая защита) и атодзуке (вариативность). Нейросетевые Suphx/Mortal/NAGA не воспроизводимы без обученных моделей и в таблицу не включены.</p>
+              <p>Состояния — свободная игра, пуш, маваши, бетаори, формальный темпай и сасикоми. Текущее состояние показано в шапке стола; на тайлах веток стоят значки школ, для которых этот сброс лучший, и состояний, в которых он лучший или допустимый. Все пороги редактируются в панели «Пороги школ и состояний».</p>
+              <p>«Пути игроков» показывают четыре фиксированные линии живой стены (1+4n, 2+4n, 3+4n, 4+4n от разлома). Точки на тайлах означают фактического владельца взятия, линии соединяют последовательность взятий, кольцо отмечает текущее место, пунктир — выбранную ветку просмотра. Звезда ★ отмечает взятие, после сброса которого школы вероятно объявят сет; ходы до этой звезды не затеняются. Клик по взятию переводит к соответствующему кадру: в фактической ветке — в обе стороны; в пользовательской — назад по шагам этой ветки (по взятиям, через которые она прошла) или к фактическому прошлому до её начала; будущие тайлы не реагируют. Объявления, кроме закрытого и добавленного кана, сдвигают распределение линий; пас не сдвигает; рон и цумо завершают путь.</p>
+              <p>Окна чужих сбросов оцениваются отдельно: пас сравнивается с роном, поном, чи и каном, и эти решения попадают в «Оценки ходов» с теми же колонками школ и состояний. Сервер соблюдает правило Tenhou «куикаэ наси»: после чи/пона нельзя сбрасывать взятый тайл и тайл, завершающий ту же последовательность с другой стороны. Секция «Соответствие школы» при открытии лога считает по всем раздачам долю ходов каждого игрока, совпавших с лучшим ходом школы, и показывает пять ближайших школ; ходы после объявления риичи не учитываются (игрок уже не выбирает сброс), кнопка «Пересчитать» обновляет расчёт после изменения порогов.</p>
+            </article>
+          </div>
+          <div class="sources">
+            <h3>Источники</h3>
+            <a href="https://mahjongbond.org/wp-content/uploads/2025/10/riichi_rulebook_2025_final_draft_26.09.2025.pdf" target="_blank" rel="noopener noreferrer">Rules for Japanese Mahjong — Mahjong Bond</a>
+            <a href="https://github.com/fstqwq/mjlog2mjai" target="_blank" rel="noopener noreferrer">Tenhou MJLOG → MJAI parser</a>
+            <a href="https://pypi.org/project/pyriichi/" target="_blank" rel="noopener noreferrer">PyRiichi rules engine</a>
+            <a href="https://pypi.org/project/mahjong/" target="_blank" rel="noopener noreferrer">Mahjong shanten library</a>
+            <a href="https://memojong.com/en/guides/mahjong-tile-efficiency/" target="_blank" rel="noopener noreferrer">Tile efficiency and ukeire</a>
+            <a href="https://pathofhouou.blogspot.com/2019/05/calculating-shanten-and-ukeire.html" target="_blank" rel="noopener noreferrer">Shanten and ukeire calculation</a>
+            <a href="https://memojong.com/en/guides/mahjong-defense-push-fold/" target="_blank" rel="noopener noreferrer">Push/fold and defense</a>
+            <a href="https://riichi.wiki/Defense" target="_blank" rel="noopener noreferrer">Defense reference</a>
+            <a href="https://riichi.wiki/Japanese_mahjong_scoring_rules" target="_blank" rel="noopener noreferrer">Japanese mahjong scoring reference</a>
+          </div>
+        </div>
+
+        <div class="tab-content" id="tab-log" hidden>
+          <div id="log-events" class="log-events"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="loading" class="loading" hidden><div class="spinner"></div><span>Загрузка…</span></div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

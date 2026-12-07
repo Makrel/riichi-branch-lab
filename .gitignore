@@ -1,0 +1,32 @@
+# Local virtual environments (recreated by release/start.bat)
+.venv/
+
+# Research raw artifacts, excluded from the repository by request
+_research/
+subagent-results/
+inputs/
+research/
+
+# Third-party tile GIFs replaced by FluffyStuff CC0 PNG assets
+release/web/assets/tiles/*.gif
+
+# Python caches and bytecode
+__pycache__/
+*.py[cod]
+
+# Local runtime cache and logs
+.cache/
+*.log
+
+# Tenhou logs must not be published
+release/games/
+*.mjlog
+
+# Downloaded HF archives (Tenhou/Mahjong Soul logs, large and not for publication)
+datasets/
+
+# Local temporary workspace
+unsloth-tmp/
+
+# Local credentials (never commit)
+id.bat

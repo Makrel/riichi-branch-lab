@@ -1,0 +1,596 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import re
+import secrets
+import socket
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+import webbrowser
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from riichi_lab.compliance import cache_path as compliance_cache_path
+from riichi_lab.compliance import compute_compliance, thresholds_hash
+from riichi_lab.mjlog import (
+    GAME_ID_RE,
+    GameLog,
+    list_game_paths,
+    tile_from_id,
+    tile_key,
+)
+from riichi_lab.replay import ReplayAnalyzer
+from riichi_lab.schools import (
+    DEFAULT_THRESHOLDS,
+    META_SCHOOL_DEFS,
+    SCHOOL_DEFS,
+    STATE_DEFS,
+    THRESHOLD_SCHEMA,
+    resolve_thresholds,
+)
+from riichi_lab.stats import exact_enumeration, monte_carlo, school_guided_enumeration, summarize
+
+ROOT = Path(__file__).resolve().parent
+GAMES_DIR = ROOT / "games"
+WEB_DIR = ROOT / "web"
+CACHE_DIR = ROOT / ".cache"
+ANALYZER = ReplayAnalyzer(cache_size=3, cache_dir=CACHE_DIR / "timelines")
+GAME_CACHE: OrderedDict[str, tuple[int, GameLog]] = OrderedDict()
+CACHE_LOCK = threading.RLock()
+COMPLIANCE_DIR = CACHE_DIR / "compliance"
+COMPLIANCE_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+COMPLIANCE_LOCKS: dict[str, threading.Lock] = {}
+COMPLIANCE_LOCK = threading.RLock()
+COMPLIANCE_VERSION = "top5-kans2"
+IMPORT_BODY_LIMIT = 8 * 1024 * 1024
+
+
+def _load_import_token() -> str:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    path = CACHE_DIR / "import_token"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if not token:
+        token = secrets.token_urlsafe(24)
+        path.write_text(token, encoding="utf-8")
+    return token
+
+
+IMPORT_TOKEN = _load_import_token()
+
+# Explicit MIME map: mimetypes reads the Windows registry, where .js is often
+# registered as text/plain and .css can be missing entirely. With a wrong type
+# the browser refuses to execute the script, which looks like "the page does
+# not load".
+MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".gif": "image/gif",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+def content_type_for(path: Path) -> str:
+    return (
+        MIME_TYPES.get(path.suffix.lower())
+        or mimetypes.guess_type(path.name)[0]
+        or "application/octet-stream"
+    )
+
+
+class ApiError(Exception):
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _game_path(filename: str) -> Path:
+    path = (GAMES_DIR / filename).resolve()
+    if (
+        path.parent != GAMES_DIR.resolve()
+        or path.suffix.lower() not in {".mjlog", ".json"}
+        or not path.is_file()
+    ):
+        raise ApiError("Game file not found", 404)
+    return path
+
+
+def get_game(filename: str) -> GameLog:
+    path = _game_path(filename)
+    mtime = path.stat().st_mtime_ns
+    key = str(path)
+    with CACHE_LOCK:
+        cached = GAME_CACHE.get(key)
+        if cached is not None and cached[0] == mtime:
+            GAME_CACHE.move_to_end(key)
+            return cached[1]
+    game = GameLog.load(path)
+    with CACHE_LOCK:
+        GAME_CACHE[key] = (mtime, game)
+        while len(GAME_CACHE) > 8:
+            GAME_CACHE.popitem(last=False)
+        GAME_CACHE.move_to_end(key)
+    return game
+
+
+def _require_supported(game: GameLog) -> None:
+    reason = game.unsupported_reason
+    if reason:
+        raise ApiError(reason, 400)
+
+
+def _parse_path(value: str | None) -> list[str]:
+    if not value:
+        return []
+    return [part for part in value.split(",") if part]
+
+
+def _parse_thresholds_param(value: str | None) -> dict[str, float] | None:
+    if not value:
+        return None
+    try:
+        payload = json.loads(value)
+    except Exception as exc:
+        raise ApiError("Invalid thresholds JSON") from exc
+    if not isinstance(payload, dict):
+        raise ApiError("Thresholds must be an object")
+    return resolve_thresholds(payload)
+
+
+def download_tenhou(url: str) -> GameLog:
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in {"tenhou.net", "www.tenhou.net"}:
+        raise ApiError("Supported download source: tenhou.net")
+    query = urllib.parse.parse_qs(parsed.query)
+    log_id = query.get("log", [""])[0]
+    if not log_id and parsed.path.rstrip("/") == "/0/log":
+        log_id = parsed.query.strip()
+    if not GAME_ID_RE.fullmatch(log_id):
+        raise ApiError("The Tenhou link does not contain a valid game id")
+    download_url = f"https://tenhou.net/0/log/?{log_id}"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/143.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/plain,*/*",
+        "Referer": f"https://tenhou.net/0/?log={log_id}",
+        "Connection": "close",
+    }
+    data: bytes | None = None
+    last_error: Exception | None = None
+    for attempt in range(1, 4):
+        request = urllib.request.Request(download_url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                data = response.read(5 * 1024 * 1024 + 1)
+            break
+        except urllib.error.HTTPError as exc:
+            raise ApiError(f"Tenhou download failed: HTTP {exc.code}", 502) from exc
+        except Exception as exc:
+            last_error = exc
+            if attempt < 3:
+                time.sleep(0.5 * attempt)
+    if data is None:
+        raise ApiError(f"Tenhou download failed after 3 attempts: {last_error}", 502)
+    if len(data) > 5 * 1024 * 1024:
+        raise ApiError("Downloaded log is too large", 502)
+
+    destination = GAMES_DIR / f"{log_id}.mjlog"
+    with tempfile.NamedTemporaryFile(dir=GAMES_DIR, suffix=".mjlog", delete=False) as temp:
+        temp.write(data)
+        temp_path = Path(temp.name)
+    try:
+        game = GameLog.load(temp_path)
+        if not game.rounds:
+            raise ValueError("Downloaded log has no rounds")
+        unsupported = game.unsupported_reason
+    except Exception as exc:
+        temp_path.unlink(missing_ok=True)
+        raise ApiError(f"Tenhou returned an invalid game log: {exc}", 502) from exc
+    if unsupported:
+        temp_path.unlink(missing_ok=True)
+        raise ApiError(f"{unsupported}. Скачивание отклонено.", 400)
+    try:
+        temp_path.replace(destination)
+    except Exception as exc:
+        temp_path.unlink(missing_ok=True)
+        raise ApiError(f"Could not save the game log: {exc}", 500) from exc
+    with CACHE_LOCK:
+        GAME_CACHE.clear()
+    return GameLog.load(destination)
+
+
+def get_compliance(game: GameLog, thresholds: dict[str, Any] | None, refresh: bool = False) -> dict[str, Any]:
+    th = resolve_thresholds(thresholds)
+    thash = f"{thresholds_hash(th)}-{COMPLIANCE_VERSION}"
+    path = game.path.resolve()
+    key = f"{path}:{game.path.stat().st_mtime_ns}:{thash}"
+    with COMPLIANCE_LOCK:
+        cached = COMPLIANCE_CACHE.get(key)
+        if cached is not None and not refresh:
+            COMPLIANCE_CACHE.move_to_end(key)
+            return cached
+        lock = COMPLIANCE_LOCKS.setdefault(key, threading.Lock())
+    disk = compliance_cache_path(COMPLIANCE_DIR, game, thash)
+    if not refresh and disk.is_file():
+        try:
+            payload = json.loads(disk.read_text(encoding="utf-8"))
+            payload["cached"] = True
+            with COMPLIANCE_LOCK:
+                COMPLIANCE_CACHE[key] = payload
+                while len(COMPLIANCE_CACHE) > 8:
+                    COMPLIANCE_CACHE.popitem(last=False)
+            return payload
+        except Exception:
+            disk.unlink(missing_ok=True)
+    with lock:
+        with COMPLIANCE_LOCK:
+            cached = COMPLIANCE_CACHE.get(key)
+            if cached is not None and not refresh:
+                return cached
+        payload = compute_compliance(game.path, th, workers=min(8, os.cpu_count() or 4))
+        try:
+            COMPLIANCE_DIR.mkdir(parents=True, exist_ok=True)
+            temp = disk.with_suffix(".tmp")
+            temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            temp.replace(disk)
+        except Exception:
+            pass
+        with COMPLIANCE_LOCK:
+            COMPLIANCE_CACHE[key] = payload
+            while len(COMPLIANCE_CACHE) > 8:
+                COMPLIANCE_CACHE.popitem(last=False)
+        return payload
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "RiichiBranchLab/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def _send_json(self, payload: Any, status: int = 200) -> None:
+        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        # Closing a "Connection: close" socket truncates large JSON bodies on Windows;
+        # keep it open and let the client close after reading Content-Length.
+        self.close_connection = False
+        self.end_headers()
+        self.wfile.write(data)
+        self.wfile.flush()
+
+    def _read_json_limit(self, limit: int) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as exc:
+            raise ApiError("Invalid Content-Length") from exc
+        if length <= 0:
+            raise ApiError("Invalid request body")
+        if length > limit:
+            raise ApiError("Request body too large", 413)
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception as exc:
+            raise ApiError("Invalid JSON body") from exc
+        if not isinstance(payload, dict):
+            raise ApiError("JSON body must be an object")
+        return payload
+
+    def _read_json(self) -> dict[str, Any]:
+        return self._read_json_limit(128 * 1024)
+
+    def _is_local_client(self) -> bool:
+        return self.client_address[0] in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+    def _import_majsoul(self) -> None:
+        if not self._is_local_client():
+            raise ApiError("Mahjong Soul import is available only on localhost", 403)
+        token = self.headers.get("X-Import-Token", "")
+        if not hmac.compare_digest(token, IMPORT_TOKEN):
+            raise ApiError("Invalid import token", 403)
+        payload = self._read_json_limit(IMPORT_BODY_LIMIT)
+        if payload.get("format") != "branchlab/majsoul-actions":
+            raise ApiError("Unsupported Mahjong Soul payload")
+        head = payload.get("head") if isinstance(payload.get("head"), dict) else {}
+        raw_id = str(head.get("uuid") or "")
+        safe = re.sub(r"[^A-Za-z0-9_-]", "", raw_id)[:80]
+        if not safe:
+            digest = hashlib.sha1(
+                json.dumps(payload, sort_keys=True).encode("utf-8")
+            ).hexdigest()[:16]
+            safe = f"mjs-{digest}"
+        final = GAMES_DIR / f"{safe}.json"
+        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with tempfile.NamedTemporaryFile(dir=GAMES_DIR, suffix=".json", delete=False) as temp:
+            temp.write(data)
+            temp_path = Path(temp.name)
+        try:
+            game = GameLog.load(temp_path)
+            if not game.rounds:
+                raise ValueError("downloaded game has no rounds")
+            if game.unsupported_reason:
+                raise ApiError(f"{game.unsupported_reason}. Импорт отклонён.", 400)
+        except ApiError:
+            temp_path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            temp_path.unlink(missing_ok=True)
+            raise ApiError(f"Invalid Mahjong Soul log: {exc}", 400) from exc
+        os.replace(temp_path, final)
+        game = GameLog.load(final)
+        self._send_json({"game": game.summary(), "file": final.name})
+
+    def do_GET(self) -> None:
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/api/games":
+                games = []
+                for path in list_game_paths(GAMES_DIR):
+                    try:
+                        games.append(get_game(path.name).summary())
+                    except Exception:
+                        continue
+                games.sort(key=lambda item: (not item["supported"], item["file"]))
+                self._send_json({"games": games})
+                return
+            if parsed.path == "/api/import-token":
+                if not self._is_local_client():
+                    raise ApiError("Import is available only on localhost", 403)
+                self._send_json({"token": IMPORT_TOKEN})
+                return
+            if parsed.path == "/api/thresholds":
+                self._send_json(
+                    {
+                        "schema": THRESHOLD_SCHEMA,
+                        "defaults": DEFAULT_THRESHOLDS,
+                        "schools": SCHOOL_DEFS,
+                        "meta_schools": META_SCHOOL_DEFS,
+                        "states": STATE_DEFS,
+                    }
+                )
+                return
+            if parsed.path == "/api/game":
+                query = urllib.parse.parse_qs(parsed.query)
+                game = get_game(query.get("file", [""])[0])
+                self._send_json(game.summary())
+                return
+            if parsed.path == "/api/compliance":
+                query = urllib.parse.parse_qs(parsed.query)
+                game = get_game(query.get("file", [""])[0])
+                _require_supported(game)
+                thresholds = _parse_thresholds_param(query.get("thresholds", [""])[0])
+                refresh = query.get("refresh", ["0"])[0] in {"1", "true", "yes"}
+                self._send_json(get_compliance(game, thresholds, refresh=refresh))
+                return
+            if parsed.path == "/api/timeline":
+                query = urllib.parse.parse_qs(parsed.query)
+                game = get_game(query.get("file", [""])[0])
+                _require_supported(game)
+                round_index = int(query.get("round", ["0"])[0])
+                if not 0 <= round_index < len(game.rounds):
+                    raise ApiError("Round not found", 404)
+                self._send_json({"frames": ANALYZER.summaries(game, round_index)})
+                return
+            if parsed.path == "/api/state":
+                query = urllib.parse.parse_qs(parsed.query)
+                game = get_game(query.get("file", [""])[0])
+                _require_supported(game)
+                round_index = int(query.get("round", ["0"])[0])
+                frame_index = int(query.get("frame", ["0"])[0])
+                if not 0 <= round_index < len(game.rounds):
+                    raise ApiError("Round not found", 404)
+                payload = ANALYZER.branch_state(
+                    game,
+                    round_index,
+                    frame_index,
+                    _parse_path(query.get("path", [""])[0]),
+                    _parse_thresholds_param(query.get("thresholds", [""])[0]),
+                )
+                self._send_json(payload)
+                return
+            if parsed.path == "/api/events":
+                query = urllib.parse.parse_qs(parsed.query)
+                game = get_game(query.get("file", [""])[0])
+                _require_supported(game)
+                round_index = int(query.get("round", ["0"])[0])
+                if not 0 <= round_index < len(game.rounds):
+                    raise ApiError("Round not found", 404)
+                events = []
+                for index, event in enumerate(game.rounds[round_index]):
+                    tag, data = event["tag"], event["data"]
+                    text = tag
+                    if tag in {"DRAW", "DISCARD"}:
+                        text = f"P{data['player'] + 1} {tile_key(tile_from_id(data['tile'], game.red_fives))}"
+                    elif tag == "CALL":
+                        tiles = " ".join(tile_key(tile_from_id(tile, game.red_fives)) for tile in data["mentsu"])
+                        text = f"P{data['caller'] + 1} {data['call_type']} {tiles}"
+                    elif tag == "REACH":
+                        text = f"P{data['player'] + 1} step {data['step']}"
+                    elif tag == "AGARI":
+                        text = f"P{data['winner'] + 1} win, {data['ten']['point']} pts"
+                    elif tag == "RYUUKYOKU":
+                        text = "ryuukyoku"
+                    elif tag == "INIT":
+                        text = f"dealer P{int(data['oya']) + 1}"
+                    events.append({"index": index, "tag": tag, "text": text})
+                self._send_json({"events": events})
+                return
+            self._serve_static(parsed.path)
+        except ApiError as exc:
+            self._send_json({"error": str(exc)}, exc.status)
+        except (ValueError, IndexError, KeyError) as exc:
+            self._send_json({"error": str(exc)}, 400)
+        except Exception as exc:
+            self._send_json({"error": f"Internal error: {exc}"}, 500)
+
+    def do_POST(self) -> None:
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/api/import-mjs":
+                self._import_majsoul()
+                return
+            payload = self._read_json()
+            if parsed.path == "/api/download":
+                game = download_tenhou(str(payload.get("url", "")))
+                self._send_json({"game": game.summary()})
+                return
+            if parsed.path == "/api/stats":
+                game = get_game(str(payload.get("file", "")))
+                _require_supported(game)
+                round_index = int(payload.get("round", 0))
+                frame_index = int(payload.get("frame", 0))
+                if not 0 <= round_index < len(game.rounds):
+                    raise ApiError("Round not found", 404)
+                base = ANALYZER.branch_engine(
+                    game,
+                    round_index,
+                    frame_index,
+                    [str(value) for value in payload.get("path", [])],
+                )
+                method = str(payload.get("method", "schools"))
+                seed = int(payload.get("seed", 42))
+                raw_thresholds = payload.get("thresholds")
+                thresholds = resolve_thresholds(raw_thresholds if isinstance(raw_thresholds, dict) else None)
+                if method == "exact":
+                    node_limit = max(100, min(int(payload.get("node_limit", 500)), 100000))
+                    outcomes, info = exact_enumeration(base, node_limit=node_limit)
+                    result = summarize(outcomes, game.names, "exact", seed, info)
+                elif method == "schools":
+                    node_limit = max(50, min(int(payload.get("node_limit", 400)), 20000))
+                    samples = max(1, min(int(payload.get("samples", 1)), 50))
+                    outcomes, info = school_guided_enumeration(
+                        base,
+                        thresholds=thresholds,
+                        node_limit=node_limit,
+                        samples=samples,
+                        seed=seed,
+                    )
+                    result = summarize(outcomes, game.names, "schools", seed, info)
+                else:
+                    samples = max(10, min(int(payload.get("samples", 100)), 5000))
+                    outcomes, info = monte_carlo(base, samples=samples, seed=seed)
+                    result = summarize(outcomes, game.names, "monte-carlo", seed, info)
+                self._send_json(result)
+                return
+            raise ApiError("Unknown API endpoint", 404)
+        except ApiError as exc:
+            self._send_json({"error": str(exc)}, exc.status)
+        except (ValueError, IndexError, KeyError) as exc:
+            self._send_json({"error": str(exc)}, 400)
+        except Exception as exc:
+            self._send_json({"error": f"Internal error: {exc}"}, 500)
+
+    def _serve_static(self, url_path: str) -> None:
+        if url_path in {"/", ""}:
+            path = WEB_DIR / "index.html"
+        else:
+            relative = urllib.parse.unquote(url_path).lstrip("/")
+            path = (WEB_DIR / relative).resolve()
+            if WEB_DIR.resolve() not in path.parents or not path.is_file():
+                raise ApiError("Not found", 404)
+        stat = path.stat()
+        etag = f'W/"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type_for(path))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+
+class Server(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second process bind the same port without
+    # any error; requests are then split randomly between both servers
+    # (connection resets, half-initialised state). Exclusive binding makes a
+    # duplicate instance fail loudly instead.
+    allow_reuse_address = False
+    daemon_threads = True
+    # Default backlog is 5. A browser opens many parallel connections on load
+    # and the timeline build holds the GIL for seconds, so the queue overflows
+    # and Windows answers with connection resets.
+    request_queue_size = 128
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Browsers pre-open keep-alive sockets and drop them without a request
+        # (WinError 10054/10053). Default socketserver printing would flood the
+        # console with tracebacks that do not indicate an application error.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Riichi mahjong branch explorer")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8877)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+    GAMES_DIR.mkdir(exist_ok=True)
+    url = f"http://{args.host}:{args.port}"
+    try:
+        server = Server((args.host, args.port), Handler)
+    except OSError:
+        print(f"Riichi Branch Lab уже запущен: {url}")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
+    print(f"Riichi Branch Lab: {url}")
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
