@@ -85,6 +85,23 @@ already logged-in browser to the local Branch Lab server.
 The `release/games/` directory is excluded by `.gitignore`; do not add imported
 JSON logs to the repository or any public release.
 
+### Calibrated statistical constants
+
+`release/riichi_lab/houou_tables.py` contains a small set of aggregate numeric
+facts (danger percentages, wait-shape win rates, fold costs, open-tenpai
+chances, All Last probabilities, safety bands). They were hand-selected from:
+
+- [`chienshyong/houou-statistics`](https://github.com/chienshyong/houou-statistics),
+  an analysis of 893,440 Tenhou Houou hanchan (2016–2020); the repository
+  states no license (it is a fork of `Euophrys/houou-analysis`, MIT);
+- `wait_winrates.csv`, a public table derived from the Path of Houou analyses
+  (1.2M riichi hands).
+
+Only individual numeric facts are reproduced, not the source tables, text or
+arrangement. The upstream repositories' terms and Tenhou's terms of use still
+apply to their contents; verify them before redistribution. These constants
+are **not** relicensed under the project's AGPL-3.0-only license.
+
 ### Research corpus
 
 `research/` is **excluded from the Git repository** by `.gitignore` and is

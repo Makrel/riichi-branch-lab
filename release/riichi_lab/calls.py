@@ -202,13 +202,13 @@ def _call_school_eval(sid: str, cf: CallFacts, facts: HandFacts,
         return 1e6, False, f"рон: {cf.value_points} очк.", "push"
     if cf.kind == "pass":
         mode = "betaori" if threat else "free"
-        return 0.0, False, f"пас: сянтен {facts.current_shanten}, укэирэ {cf.after_ukeire}", mode
+        return 0.0, False, f"пас: шантен {facts.current_shanten}, укэирэ {cf.after_ukeire}", mode
 
     forbidden = False
     reason = ""
     if sid == "s1_pairy":
         score = speed
-        reason = f"скорость: сянтен {cf.after_shanten}, укэирэ {cf.after_ukeire} (прирост {speed:+.0f})"
+        reason = f"скорость: шантен {cf.after_shanten}, укэирэ {cf.after_ukeire} (прирост {speed:+.0f})"
         mode = "push" if speed > 0 else "free"
     elif sid == "s2_first_strike":
         if threat and not tenpai:
@@ -272,7 +272,7 @@ def _call_school_eval(sid: str, cf: CallFacts, facts: HandFacts,
         if facts.current_shanten >= 2:
             return -1e9, True, "лестница: 2-шантен и хуже → фолд", "betaori"
         score = speed * (0.5 if facts.current_shanten == 1 else 1.0) - risk * 0.5
-        reason = f"лестница: сянтен {facts.current_shanten}"
+        reason = f"лестница: шантен {facts.current_shanten}"
         mode = "mawashi" if facts.current_shanten == 1 else "push"
     elif sid == "zero":
         if threat and not (tenpai and (facts.min_points >= thresholds["zero.value_good_wait"] or facts.dangerous_suji >= thresholds["zero.dangerous_suji"])):
@@ -315,7 +315,7 @@ def _call_school_eval(sid: str, cf: CallFacts, facts: HandFacts,
         if threat and facts.current_shanten >= thresholds["chinese.safe_only_shanten"]:
             return -1e9, True, "кит. цикл: после темпая соперника — только безопасное", "betaori"
         score = speed * 0.6 + value_gain * 0.2 - risk * 0.3
-        reason = f"кит. цикл: сянтен {facts.current_shanten}"
+        reason = f"кит. цикл: шантен {facts.current_shanten}"
         mode = "push" if not threat else "mawashi"
     elif sid == "atodzuke":
         score = speed * 0.8 + value_gain * 0.2 if speed > 0 else -40.0

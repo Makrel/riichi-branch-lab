@@ -8,6 +8,7 @@ from pyriichi.game_state import Wind
 from pyriichi.rules import RuleEngine
 from pyriichi.tiles import Suit, Tile
 
+from . import houou_tables as ht
 from .engine import ActionSpec
 from .mjlog import tile_key
 
@@ -86,14 +87,129 @@ def _ukeire(
 def _honor_safety(index: int, visible: tuple[int, ...], actor: int, engine: RuleEngine) -> float:
     copies = visible[index]
     if copies >= 3:
-        return 95.0
+        return ht.NO_THREAT_HONOR_SAFETY[3]
     if copies == 2:
-        return 75.0
+        return ht.NO_THREAT_HONOR_SAFETY[2]
     if copies == 1:
-        return 55.0
+        return ht.NO_THREAT_HONOR_SAFETY[1]
     round_wind = 27 + list(Wind).index(engine.game_state.round_wind)
     seat_wind = 27 + (actor - engine.game_state.dealer) % 4
-    return 25.0 if index in VALUE_HONORS | {round_wind, seat_wind} else 45.0
+    return 25.0 if index in VALUE_HONORS | {round_wind, seat_wind} else ht.NO_THREAT_HONOR_SAFETY[0]
+
+
+def _dora_types(engine: RuleEngine) -> set[int]:
+    return {tile_type(tile) for tile in engine.get_revealed_dora_tiles()}
+
+
+def tile_danger(
+    engine: RuleEngine,
+    actor: int,
+    index: int,
+    player: int,
+    visible: tuple[int, ...],
+    *,
+    dealer_mult: float | None = None,
+    dora_mult: float | None = None,
+    senki_penalty: float | None = None,
+    ura_penalty: float | None = None,
+) -> tuple[str, float, list[str]]:
+    """Deal-in percent of tile ``index`` against one opponent.
+
+    The class tables and multipliers come from ``houou_tables``; the reachable
+    exceptions (genbutsu, temporary furiten) return exactly zero.
+    """
+    hand = engine._hands[player]
+    notes: list[str] = []
+    discards = hand.discards
+    discard_types = {tile_type(tile) for tile in discards}
+    if index in discard_types:
+        return "100%", 0.0, [f"гэнбуцу P{player + 1}"]
+    last_tile = engine._last_discarded_tile
+    if last_tile is not None and tile_type(last_tile) == index and player != engine._last_discarded_player:
+        return "100%", 0.0, ["временный фуритен"]
+
+    rank = index % 9 + 1
+    base = (index // 9) * 9 if index < 27 else None
+    dealer_mult = ht.DEALER_MULT if dealer_mult is None else dealer_mult
+    if dora_mult is None:
+        dora_mult = ht.DORA_MULT_RIICHI if hand.is_riichi else ht.DORA_MULT_OPEN
+    elif not hand.is_riichi:
+        dora_mult = max(dora_mult, ht.DORA_MULT_OPEN)
+    senki_penalty = ht.SENKI_PENALTY if senki_penalty is None else senki_penalty
+    ura_penalty = ht.URA_PENALTY if ura_penalty is None else ura_penalty
+
+    if index >= 27:
+        label, danger = ht.HONOR_DANGER[visible[index]]
+    elif rank == 1:
+        suji = base + 3 in discard_types
+        label, danger = ht.SUJI_DANGER[1] if suji else ht.NOSUJI_DANGER[1]
+        if suji:
+            notes.append(f"судзи P{player + 1}")
+    elif rank == 9:
+        suji = base + 5 in discard_types
+        label, danger = ht.SUJI_DANGER[9] if suji else ht.NOSUJI_DANGER[9]
+        if suji:
+            notes.append(f"судзи P{player + 1}")
+    elif rank in {2, 8}:
+        suji = base + 4 in discard_types
+        label, danger = ht.SUJI_DANGER[rank] if suji else ht.NOSUJI_DANGER[rank]
+        if suji:
+            notes.append(f"судзи P{player + 1}")
+    elif rank in {3, 7}:
+        endpoint = base + (5 if rank == 3 else 3)
+        suji = endpoint in discard_types
+        label, danger = ht.SUJI_DANGER[rank] if suji else ht.NOSUJI_DANGER[rank]
+        if suji:
+            notes.append(f"судзи P{player + 1}")
+    else:
+        endpoints = [base + (rank - 4), base + (rank + 2)]
+        hits = sum(1 for endpoint in endpoints if 0 <= endpoint - base < 9 and endpoint in discard_types)
+        if hits >= 2:
+            label, danger = ht.FULL_SUJI_456
+            notes.append(f"полное судзи P{player + 1}")
+        elif hits == 1:
+            label, danger = ht.HALF_SUJI_456
+            notes.append(f"полусудзи P{player + 1}")
+        else:
+            label, danger = ht.NOSUJI_DANGER[rank]
+
+    if index < 27:
+        for k, targets in ht.KABE_TARGETS.items():
+            if rank in targets and visible[base + k - 1] >= 4:
+                danger *= ht.KABE_MULT
+                notes.append(f"кабе P{player + 1}")
+                break
+        for tile in discards[:6]:
+            d_index = tile_type(tile)
+            if d_index >= 27 or d_index // 9 != index // 9:
+                continue
+            d_rank = d_index % 9 + 1
+            if rank < 5 < d_rank and d_rank - rank <= 2:
+                danger *= ht.SOTOGAWA_MULT
+                notes.append(f"сотогава P{player + 1}")
+                break
+            if rank > 5 > d_rank and rank - d_rank <= 2:
+                danger *= ht.SOTOGAWA_MULT
+                notes.append(f"сотогава P{player + 1}")
+                break
+        for turn_no, tile in enumerate(discards):
+            d_index = tile_type(tile)
+            if d_index >= 27 or d_index // 9 != index // 9:
+                continue
+            gap = abs(d_index % 9 + 1 - rank)
+            if turn_no < 6 and gap == 2:
+                danger += senki_penalty
+                notes.append("сэнки-судзи")
+            elif turn_no >= 6 and gap == 1:
+                danger += ura_penalty
+                notes.append("ура-судзи")
+
+    if index in _dora_types(engine):
+        danger *= dora_mult
+        notes.append("дора")
+    if player == engine.game_state.dealer:
+        danger *= dealer_mult
+    return label, max(0.0, danger), notes
 
 
 def _tile_safety(engine: RuleEngine, actor: int, tile: Tile, visible: tuple[int, ...]) -> tuple[float, list[str]]:
@@ -107,47 +223,20 @@ def _tile_safety(engine: RuleEngine, actor: int, tile: Tile, visible: tuple[int,
         if index >= 27:
             return _honor_safety(index, visible, actor, engine), ["нет активных угроз"]
         rank = index % 9 + 1
-        return float({1: 60, 2: 50, 3: 42, 4: 32, 5: 28, 6: 32, 7: 42, 8: 50, 9: 60}[rank]), ["нет активных угроз"]
+        return ht.NO_THREAT_RANK_SAFETY[rank], ["нет активных угроз"]
 
-    safeties: list[float] = []
+    worst_danger = 0.0
     notes: list[str] = []
-    live_ratio = engine._tile_set.remaining / 70 if engine._tile_set else 0
     for player in threats:
         hand = engine._hands[player]
-        discarded_types = {tile_type(discard) for discard in hand.discards}
-        if hand.is_riichi and index in discarded_types:
-            safeties.append(100.0)
-            notes.append(f"гэнбуцу P{player + 1}")
-            continue
-        if index >= 27:
-            safety = _honor_safety(index, visible, actor, engine)
-        else:
-            rank = index % 9 + 1
-            safety = float({1: 55, 2: 45, 3: 35, 4: 25, 5: 20, 6: 25, 7: 35, 8: 45, 9: 55}[rank])
-            if hand.is_riichi:
-                middle_for = {1: 4, 7: 4, 2: 5, 8: 5, 3: 6, 9: 6}
-                if rank in middle_for and middle_for[rank] + (index // 9) * 9 in discarded_types:
-                    safety += 25
-                    notes.append(f"судзи P{player + 1}")
-                if rank in {4, 5, 6}:
-                    endpoints = [value + (index // 9) * 9 for value in (rank - 3, rank + 3) if 1 <= value <= 9]
-                    safe_endpoints = sum(1 for endpoint in endpoints if endpoint in discarded_types)
-                    safety += 12 * safe_endpoints
-                    if safe_endpoints:
-                        notes.append(f"судзи P{player + 1}")
-                if rank in {1, 2} and visible[index + 2] >= 4:
-                    safety += 15
-                    notes.append(f"кабэ P{player + 1}")
-                if rank in {8, 9} and visible[index - 2] >= 4:
-                    safety += 15
-                    notes.append(f"кабэ P{player + 1}")
-                safety -= (1 - live_ratio) * 15
-                if player == engine.game_state.dealer:
-                    safety -= 8
-            else:
-                safety -= 10
-        safeties.append(safety)
-    safety = min(safeties) if safeties else 50.0
+        _, danger, detail = tile_danger(engine, actor, index, player, visible)
+        if not hand.is_riichi:
+            danger *= ht.open_threat_factor(len(hand.melds), len(hand.discards) + 1)
+        worst_danger = max(worst_danger, danger)
+        notes.extend(detail)
     if len(threats) > 1:
         notes.append(f"угроз: {len(threats)}")
-    return max(0.0, min(100.0, safety)), list(dict.fromkeys(notes))
+    level = ht.safety_level_from_danger(worst_danger)
+    notes.append(f"ур. безопасности {level}/6 ({ht.safety_level_name(level)})")
+    safety = max(0.0, min(100.0, 100.0 - worst_danger))
+    return safety, list(dict.fromkeys(notes))

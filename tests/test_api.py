@@ -87,6 +87,8 @@ class ApiTests(unittest.TestCase):
         self.assertGreater(len(config["schema"]), 20)
         self.assertEqual(len(config["schools"]), len(SCHOOL_DEFS))
         self.assertEqual(len(config["states"]), 6)
+        self.assertTrue(all(item.get("long_description") for item in config["schools"]))
+        self.assertTrue(all(item.get("long_description") for item in config["meta_schools"]))
         game = self.games[0]
         request = urllib.request.Request(
             self.base_url + "/api/stats",

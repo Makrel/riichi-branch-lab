@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from riichi_lab.backtest import compute_backtest
 from riichi_lab.compliance import cache_path as compliance_cache_path
 from riichi_lab.compliance import compute_compliance, thresholds_hash
 from riichi_lab.mjlog import (
@@ -30,6 +31,7 @@ from riichi_lab.mjlog import (
     tile_from_id,
     tile_key,
 )
+from riichi_lab.profile import compute_style_profile
 from riichi_lab.replay import ReplayAnalyzer
 from riichi_lab.schools import (
     DEFAULT_THRESHOLDS,
@@ -53,6 +55,16 @@ COMPLIANCE_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 COMPLIANCE_LOCKS: dict[str, threading.Lock] = {}
 COMPLIANCE_LOCK = threading.RLock()
 COMPLIANCE_VERSION = "top5-kans2"
+BACKTEST_DIR = CACHE_DIR / "backtest"
+BACKTEST_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+BACKTEST_LOCKS: dict[str, threading.Lock] = {}
+BACKTEST_LOCK = threading.RLock()
+BACKTEST_VERSION = "phase1-v1"
+PROFILE_DIR = CACHE_DIR / "profile"
+PROFILE_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+PROFILE_LOCKS: dict[str, threading.Lock] = {}
+PROFILE_LOCK = threading.RLock()
+PROFILE_VERSION = "style-v1"
 IMPORT_BODY_LIMIT = 8 * 1024 * 1024
 
 
@@ -269,6 +281,129 @@ def get_compliance(game: GameLog, thresholds: dict[str, Any] | None, refresh: bo
         return payload
 
 
+def get_profile(game: GameLog, thresholds: dict[str, Any] | None, refresh: bool = False) -> dict[str, Any]:
+    th = resolve_thresholds(thresholds)
+    thash = f"{thresholds_hash(th)}-{PROFILE_VERSION}"
+    path = game.path.resolve()
+    key = f"{path}:{game.path.stat().st_mtime_ns}:{thash}"
+    with PROFILE_LOCK:
+        cached = PROFILE_CACHE.get(key)
+        if cached is not None and not refresh:
+            PROFILE_CACHE.move_to_end(key)
+            cached = dict(cached)
+            cached["cached"] = True
+            return cached
+    disk = compliance_cache_path(PROFILE_DIR, game, thash)
+    if not refresh and disk.is_file():
+        try:
+            payload = json.loads(disk.read_text(encoding="utf-8"))
+            payload["cached"] = True
+            with PROFILE_LOCK:
+                PROFILE_CACHE[key] = payload
+                while len(PROFILE_CACHE) > 8:
+                    PROFILE_CACHE.popitem(last=False)
+            return payload
+        except Exception:
+            disk.unlink(missing_ok=True)
+    lock = PROFILE_LOCKS.setdefault(key, threading.Lock())
+    with lock:
+        with PROFILE_LOCK:
+            cached = PROFILE_CACHE.get(key)
+            if cached is not None and not refresh:
+                cached = dict(cached)
+                cached["cached"] = True
+                return cached
+        payload = compute_style_profile(
+            [game.path], th, workers=min(8, os.cpu_count() or 4),
+        )
+        payload["cached"] = False
+        try:
+            PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+            temp = disk.with_suffix(".tmp")
+            temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            temp.replace(disk)
+        except Exception:
+            pass
+        with PROFILE_LOCK:
+            PROFILE_CACHE[key] = payload
+            while len(PROFILE_CACHE) > 8:
+                PROFILE_CACHE.popitem(last=False)
+        return payload
+
+
+def _backtest_paths() -> list[Path]:
+    """Local games, one file per game id (tw= variants are duplicates)."""
+    seen: dict[str, Path] = {}
+    for path in list_game_paths(GAMES_DIR):
+        try:
+            game = get_game(path.name)
+        except Exception:
+            continue
+        if game.unsupported_reason:
+            continue
+        current = seen.get(game.game_id)
+        if current is None or len(path.name) < len(current.name):
+            seen[game.game_id] = path
+    return sorted(seen.values(), key=lambda item: item.name)
+
+
+def get_backtest(thresholds: dict[str, Any] | None, refresh: bool = False,
+                 compare: bool = False, limit: int = 0) -> dict[str, Any]:
+    paths = _backtest_paths()
+    if limit > 0:
+        paths = paths[:limit]
+    th = resolve_thresholds(thresholds)
+    signature = "|".join(
+        f"{path.name}:{path.stat().st_mtime_ns}:{path.stat().st_size}" for path in paths
+    )
+    key = hashlib.sha1(
+        f"{signature}|{thresholds_hash(th)}|{int(compare)}|{BACKTEST_VERSION}".encode("utf-8")
+    ).hexdigest()[:16]
+    with BACKTEST_LOCK:
+        cached = BACKTEST_CACHE.get(key)
+        if cached is not None and not refresh:
+            BACKTEST_CACHE.move_to_end(key)
+            cached = dict(cached)
+            cached["cached"] = True
+            return cached
+    disk = BACKTEST_DIR / f"{key}.json"
+    if not refresh and disk.is_file():
+        try:
+            payload = json.loads(disk.read_text(encoding="utf-8"))
+            payload["cached"] = True
+            with BACKTEST_LOCK:
+                BACKTEST_CACHE[key] = payload
+                while len(BACKTEST_CACHE) > 4:
+                    BACKTEST_CACHE.popitem(last=False)
+            return payload
+        except Exception:
+            disk.unlink(missing_ok=True)
+    lock = BACKTEST_LOCKS.setdefault(key, threading.Lock())
+    with lock:
+        with BACKTEST_LOCK:
+            cached = BACKTEST_CACHE.get(key)
+            if cached is not None and not refresh:
+                return cached
+        payload = compute_backtest(
+            paths, th, compare=compare,
+            workers=min(8, os.cpu_count() or 4),
+        )
+        payload["cached"] = False
+        payload["thresholds_hash"] = thresholds_hash(th)
+        try:
+            BACKTEST_DIR.mkdir(parents=True, exist_ok=True)
+            temp = disk.with_suffix(".tmp")
+            temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            temp.replace(disk)
+        except Exception:
+            pass
+        with BACKTEST_LOCK:
+            BACKTEST_CACHE[key] = payload
+            while len(BACKTEST_CACHE) > 4:
+                BACKTEST_CACHE.popitem(last=False)
+        return payload
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "RiichiBranchLab/1.0"
     protocol_version = "HTTP/1.1"
@@ -389,6 +524,14 @@ class Handler(BaseHTTPRequestHandler):
                 refresh = query.get("refresh", ["0"])[0] in {"1", "true", "yes"}
                 self._send_json(get_compliance(game, thresholds, refresh=refresh))
                 return
+            if parsed.path == "/api/profile":
+                query = urllib.parse.parse_qs(parsed.query)
+                game = get_game(query.get("file", [""])[0])
+                _require_supported(game)
+                thresholds = _parse_thresholds_param(query.get("thresholds", [""])[0])
+                refresh = query.get("refresh", ["0"])[0] in {"1", "true", "yes"}
+                self._send_json(get_profile(game, thresholds, refresh=refresh))
+                return
             if parsed.path == "/api/timeline":
                 query = urllib.parse.parse_qs(parsed.query)
                 game = get_game(query.get("file", [""])[0])
@@ -441,6 +584,17 @@ class Handler(BaseHTTPRequestHandler):
                         text = f"dealer P{int(data['oya']) + 1}"
                     events.append({"index": index, "tag": tag, "text": text})
                 self._send_json({"events": events})
+                return
+            if parsed.path == "/api/backtest":
+                query = urllib.parse.parse_qs(parsed.query)
+                thresholds = _parse_thresholds_param(query.get("thresholds", [""])[0])
+                refresh = query.get("refresh", ["0"])[0] in {"1", "true", "yes"}
+                compare = query.get("compare", ["0"])[0] in {"1", "true", "yes"}
+                try:
+                    limit = int(query.get("limit", ["0"])[0])
+                except ValueError:
+                    limit = 0
+                self._send_json(get_backtest(thresholds, refresh=refresh, compare=compare, limit=max(0, limit)))
                 return
             self._serve_static(parsed.path)
         except ApiError as exc:

@@ -14,6 +14,7 @@ from pyriichi.hand import MeldType
 from pyriichi.rules import RuleEngine
 from pyriichi.tiles import Suit, Tile
 
+from . import houou_tables as ht
 from .engine import ActionSpec, apply_action, clean_win_points, clone_engine, ranks
 from .evaluation import (
     TERMINALS_AND_HONORS,
@@ -24,6 +25,7 @@ from .evaluation import (
     _visible_counts,
     counts_34,
     hand_shanten,
+    tile_danger,
     tile_type,
 )
 from .mjlog import tile_key, unique_tiles
@@ -41,11 +43,11 @@ THRESHOLD_SCHEMA: list[dict[str, Any]] = [
     {"key": "common.turn_early_end", "group": "Общие", "label": "Конец ранней фазы (ход)", "default": 6, "min": 1, "max": 12, "step": 1},
     {"key": "common.turn_mid_end", "group": "Общие", "label": "Конец средней фазы (ход)", "default": 12, "min": 4, "max": 18, "step": 1},
     {"key": "common.formal_turn_max", "group": "Общие", "label": "Поздняя граница темпая", "default": 14, "min": 8, "max": 18, "step": 1},
-    {"key": "common.fold_cost", "group": "Общие", "label": "Стоимость фолда (EV)", "default": 1600, "min": 0, "max": 4000, "step": 100},
-    {"key": "common.riichi_value_nodealer", "group": "Общие", "label": "Средняя риичи (не-дилер)", "default": 5000, "min": 1000, "max": 12000, "step": 500},
-    {"key": "common.riichi_value_dealer", "group": "Общие", "label": "Средняя риичи (дилер)", "default": 9000, "min": 2000, "max": 20000, "step": 500},
+    {"key": "common.fold_cost", "group": "Общие", "label": "Стоимость фолда (EV)", "default": 1800, "min": 0, "max": 4000, "step": 100},
+    {"key": "common.riichi_value_nodealer", "group": "Общие", "label": "Средняя риичи (не-дилер)", "default": 5600, "min": 1000, "max": 12000, "step": 500},
+    {"key": "common.riichi_value_dealer", "group": "Общие", "label": "Средняя риичи (дилер)", "default": 8400, "min": 2000, "max": 20000, "step": 500},
     {"key": "common.dealer_danger_mult", "group": "Общие", "label": "Множитель опасности дилера", "default": 1.5, "min": 1.0, "max": 2.5, "step": 0.1},
-    {"key": "common.dora_danger_mult", "group": "Общие", "label": "Множитель опасности доры", "default": 2.0, "min": 1.0, "max": 3.0, "step": 0.1},
+    {"key": "common.dora_danger_mult", "group": "Общие", "label": "Множитель опасности доры", "default": 1.5, "min": 1.0, "max": 3.0, "step": 0.1},
     {"key": "common.open_danger_factor", "group": "Общие", "label": "Опасность открытой руки", "default": 0.4, "min": 0.1, "max": 1.0, "step": 0.05},
     {"key": "common.safe_reserve", "group": "Общие", "label": "Нужный запас анпай", "default": 2, "min": 1, "max": 5, "step": 1},
     {"key": "common.ev_band", "group": "Общие", "label": "Полоса безразличия EV", "default": 500, "min": 100, "max": 2000, "step": 50},
@@ -55,7 +57,7 @@ THRESHOLD_SCHEMA: list[dict[str, Any]] = [
     {"key": "common.open_tenpai_turn", "group": "Общие", "label": "Ход вероятного темпая", "default": 8, "min": 3, "max": 16, "step": 1},
     {"key": "common.branch_moves", "group": "Статистика", "label": "Веток на решение", "default": 3, "min": 1, "max": 6, "step": 1},
     # S2
-    {"key": "s2.push_shanten", "group": "S1–S2 · Скорость", "label": "Пуш от сянтена", "default": 0, "min": 0, "max": 2, "step": 1},
+    {"key": "s2.push_shanten", "group": "S1–S2 · Скорость", "label": "Пуш от шантена", "default": 0, "min": 0, "max": 2, "step": 1},
     # V1
     {"key": "v1.flush_tiles", "group": "V1–V3 · Цена", "label": "Порог одноцвета (тайлов)", "default": 8, "min": 6, "max": 12, "step": 1},
     {"key": "v1.chiitoi_pairs", "group": "V1–V3 · Цена", "label": "Порог читойцу (пар)", "default": 5, "min": 4, "max": 7, "step": 1},
@@ -75,7 +77,7 @@ THRESHOLD_SCHEMA: list[dict[str, Any]] = [
     {"key": "state.mawashi_max_danger", "group": "D1–D3 · Защита", "label": "Маваши: макс. риск %", "default": 8.0, "min": 2, "max": 15, "step": 0.5},
     # P
     {"key": "p1.agari_scale", "group": "EV и место", "label": "akochan: масштаб P(агари)", "default": 0.55, "min": 0.2, "max": 0.9, "step": 0.05},
-    {"key": "p1.agari_decay", "group": "EV и место", "label": "akochan: затухание по сянтену", "default": 0.55, "min": 0.2, "max": 1.0, "step": 0.05},
+    {"key": "p1.agari_decay", "group": "EV и место", "label": "akochan: затухание по шантену", "default": 0.55, "min": 0.2, "max": 1.0, "step": 0.05},
     {"key": "p3.needed_max_hand", "group": "EV и место", "label": "Место: достижимая цена", "default": 12000, "min": 2000, "max": 32000, "step": 1000},
     {"key": "p3.small_gap", "group": "EV и место", "label": "Место: малый разрыв", "default": 8000, "min": 1000, "max": 20000, "step": 500},
     {"key": "p4.wide_ukeire", "group": "EV и место", "label": "Нэмата: широкий приём", "default": 16, "min": 4, "max": 32, "step": 1},
@@ -99,13 +101,13 @@ THRESHOLD_SCHEMA: list[dict[str, Any]] = [
     {"key": "state.formal_turn", "group": "Состояния", "label": "Формальный темпай с хода", "default": 12, "min": 6, "max": 18, "step": 1},
     {"key": "state.sasikomi_max_cost", "group": "Состояния", "label": "Сасикоми: макс. цена наброса", "default": 12000, "min": 1000, "max": 32000, "step": 1000},
     {"key": "akochan.speed_modify", "group": "Прочие школы", "label": "akochan: буст скорости", "default": 0.2, "min": 0, "max": 1.0, "step": 0.05},
-    {"key": "chinese.max_shanten_attack", "group": "Прочие школы", "label": "Кит. цикл: атака до сянтена", "default": 1, "min": 0, "max": 2, "step": 1},
-    {"key": "chinese.safe_only_shanten", "group": "Прочие школы", "label": "Кит. цикл: фолд от сянтена", "default": 2, "min": 1, "max": 3, "step": 1},
+    {"key": "chinese.max_shanten_attack", "group": "Прочие школы", "label": "Кит. цикл: атака до шантена", "default": 1, "min": 0, "max": 2, "step": 1},
+    {"key": "chinese.safe_only_shanten", "group": "Прочие школы", "label": "Кит. цикл: фолд от шантена", "default": 2, "min": 1, "max": 3, "step": 1},
     {"key": "atodzuke.pair_weight", "group": "Прочие школы", "label": "Атодзуке: вес пары", "default": 3.0, "min": 0, "max": 10, "step": 0.5},
     # new experimental schools
     {"key": "j3.pair_weight", "group": "Новые школы", "label": "Цутида: вес пары", "default": 3.0, "min": 0, "max": 10, "step": 0.5},
     {"key": "j4.suji_bonus", "group": "Новые школы", "label": "Чтение звонков: бонус судзи", "default": 20, "min": 0, "max": 60, "step": 5},
-    {"key": "j6.fold_shanten", "group": "Новые школы", "label": "Ои: сянтен для раннего фолда", "default": 2, "min": 1, "max": 3, "step": 1},
+    {"key": "j6.fold_shanten", "group": "Новые школы", "label": "Ои: шантен для раннего фолда", "default": 2, "min": 1, "max": 3, "step": 1},
     {"key": "j7.mangan_points", "group": "Новые школы", "label": "Хирасава: порог мангана", "default": 8000, "min": 1000, "max": 16000, "step": 500},
     {"key": "am1.form_bonus", "group": "Новые школы", "label": "Reach: бонус хорошей формы", "default": 30, "min": 0, "max": 100, "step": 5},
     {"key": "am2.sakigiri_start", "group": "Новые школы", "label": "LPY: начало сакигири (ход)", "default": 6, "min": 1, "max": 12, "step": 1},
@@ -143,10 +145,10 @@ def resolve_thresholds(overrides: dict[str, Any] | None) -> dict[str, float]:
 # ---------------------------------------------------------------------------
 
 SCHOOL_DEFS: list[dict[str, str]] = [
-    {"id": "s1_pairy", "name": "Паёри: чистая эффективность", "short": "Паёри", "glyph": "≫", "color": "#5ee0b5", "family": "S", "description": "Сянтен → живое укэирэ → форма; цена и защита только как tie-breaker."},
+    {"id": "s1_pairy", "name": "Паёри: чистая эффективность", "short": "Паёри", "glyph": "≫", "color": "#5ee0b5", "family": "S", "description": "Шантен → живое укэирэ → форма; цена и защита только как tie-breaker."},
     {"id": "s2_first_strike", "name": "Первый удар (Хориути)", "short": "Удар", "glyph": "⚑", "color": "#7fe08a", "family": "S", "description": "Поляризация: первый темпай — атака до конца, иначе полный фолд."},
     {"id": "v1_yaku", "name": "Школа яку и формы", "short": "Яку", "glyph": "♦", "color": "#ffd166", "family": "V", "description": "Цель руки (якухай, таняо, флеш, читойцу) задаёт допустимые сбросы."},
-    {"id": "v2_rb1", "name": "Чиба / Riichi Book 1", "short": "RB1", "glyph": "¥", "color": "#ffb35c", "family": "V", "description": "Пороги 5200/7700, «2 из 3», ранги безопасности сброса по сянтену."},
+    {"id": "v2_rb1", "name": "Чиба / Riichi Book 1", "short": "RB1", "glyph": "¥", "color": "#ffb35c", "family": "V", "description": "Пороги 5200/7700, «2 из 3», ранги безопасности сброса по шантену."},
     {"id": "v3_invest", "name": "Инвестмаджонг (R2)", "short": "Инвест", "glyph": "↗", "color": "#f4a261", "family": "V", "description": "Цена руки как доля стека: короткий стек повышает готовность пушить."},
     {"id": "d1_betaori", "name": "Бетаори (Умаикейки/Осамуко)", "short": "Бетаори", "glyph": "▣", "color": "#6fa8ff", "family": "D", "description": "«Тэнай — дави, нотэн — фолди»; безопасность по рангам и пяти слоям."},
     {"id": "d2_reads", "name": "Школа чтений (судзи/кабе)", "short": "Чтения", "glyph": "◉", "color": "#8ecae6", "family": "D", "description": "Угроза по паттернам дискарда; выбор тайла по скорректированной опасности."},
@@ -184,19 +186,72 @@ META_SCHOOL_DEFS: list[dict[str, str]] = [
     {"id": "e7_wrl", "name": "World Riichi League", "short": "WRL", "glyph": "W", "color": "#6fa8ff", "family": "P", "description": "μ/σ-рейтинг, confidence как маркер режима; формулы не опубликованы.", "status": "не реализовано"},
     {"id": "am3_arml", "name": "ARML (США)", "short": "ARML", "glyph": "◈", "color": "#ff8fab", "family": "P", "description": "Скользящая ума по составу стола; «лига vs турнир».", "status": "не реализовано"},
     {"id": "am4_ara", "name": "ARA / USPML / RNO", "short": "ARA", "glyph": "AR", "color": "#f4a261", "family": "P", "description": "RNO-регламент, basengo 1500, Q-points, μ/σ; среда, не тайл.", "status": "не реализовано"},
-    {"id": "r1_rr", "name": "RR / CRR (Россия)", "short": "RR", "glyph": "РР", "color": "#ff6f6f", "family": "P", "description": "Формула 0,5A+0,5B, топ-4 с общим знаменателем, деcем.", "status": "не реализовано"},
+    {"id": "r1_rr", "name": "RR / CRR (Россия)", "short": "RR", "glyph": "РР", "color": "#ff6f6f", "family": "P", "description": "Формула 0,5A+0,5B, топ-4 с общим знаменателем, десем.", "status": "не реализовано"},
     {"id": "r2_rrc", "name": "Регламент RRC v2.0", "short": "RRC", "glyph": "RC", "color": "#ff5c8a", "family": "P", "description": "Ума 30/10, акадоры, без запада/агарияме/тоби, чомбо −40000.", "status": "не реализовано"},
     {"id": "r3_pantheon", "name": "Mahjong Pantheon", "short": "Pantheon", "glyph": "Π", "color": "#9be37a", "family": "P", "description": "ratingDelta и условная ума по числу минусовых игроков.", "status": "не реализовано"},
     {"id": "r5_duplicate", "name": "Дубликатный риичи", "short": "Дубликат", "glyph": "D2", "color": "#b388ff", "family": "P", "description": "Отклонение от среднего по той же раздаче, IMP.", "status": "не реализовано"},
     {"id": "r6_cup", "name": "Кубок «Японского дома»", "short": "Кубок", "glyph": "К", "color": "#ffa94d", "family": "P", "description": "Среднее место → очки → дисперсия; без умы/оки.", "status": "не реализовано"},
 ]
 
+SCHOOL_LONG_DESCRIPTIONS: dict[str, str] = {
+    "s1_pairy": "Чистая эффективность ставит в центр скорость руки: сначала сравнивается шантен, затем живое укэирэ, затем качество формы. Цена и безопасность не игнорируются, но используются как tie-breaker, когда эффективность вариантов близка. Школа хорошо работает в спокойных раздачах и как база для сравнения; в обороне она уступает специализированным подходам.",
+    "s2_first_strike": "Поляризация: как только рука достигает темпая, игрок атакует до конца; если темпая нет, переходит в полный фолд. Идея в том, что полумеры чаще стоят дороже, чем решительный выбор. Школа требует дисциплины и хорошей оценки момента первого темпая; она плохо переносит частые изменения плана.",
+    "v1_yaku": "Цель руки задаёт допустимые сбросы: если собирается танъяо, флеш, чиитойцу или конкретный якухай, тайлы вне цели могут быть запрещены. Школа полезна в руках с сильной заявленной целью и в условиях, где цена важнее скорости. Риск — слишком ранняя фиксация цели и потеря гибкости.",
+    "v2_rb1": "Пороги 5200/7700, правило «2 из 3» и ранги безопасности по шантену. Школа формализует, когда риичи или даматен и когда пуш или фолд оправданы ценой и формой. Она опирается на таблицы и хорошо объяснима; на нестандартных правилах пороги нужно пересматривать.",
+    "v3_invest": "Цена руки измеряется как доля стека: короткий стек повышает готовность пушить, большой — снижает. Школа связывает решения с риском банкротства и турнирной ценой ошибки. Она особенно полезна в турнирах с умой и окой; в свободной игре эффект слабее.",
+    "d1_betaori": "Принцип «тэнай — дави, нотэн — фолди»: при готовой руке игрок атакует, без темпая уходит в безопасные тайлы. Безопасность раскладывается по рангам и слоям судзи и кабе. Школа сильна в защите от риичи, но может слишком рано сдавать перспективную руку.",
+    "d2_reads": "Угроза оценивается по паттернам сбросов, объявлений и порядку реки, а не только по формальным судзи. Школа корректирует опасность тайла и выбирает сброс по чтению оппонента. Она выигрывает там, где формальные таблицы грубы, но зависит от качества чтения и может ошибаться на нестандартных игроках.",
+    "d3_three_modes": "Пуш, маваши и бетаори выбираются по цене угрозы, запасу безопасных тайлов и возможности сохранить руку. Школа не поляризует решение, а ищет промежуточный режим. Она практична в смешанных столах; риск — размывание границ между режимами.",
+    "p3_place": "Нужная цена руки выводится из разрывов очков и турнирной цели; защита места и формальный темпай могут быть важнее чистой EV. Школа особенно сильна в орасу и матчах с умой и окой. Вне турнирного контекста её приоритеты могут выглядеть консервативными.",
+    "p4_nemata": "Сначала выбирается политика — максимальная атака или максимальный фолд, — и только потом конкретный сброс. Школа борется с полумерами и требует быстро пересматривать политику при смене угрозы. Она хорошо объясняет крайние решения, но менее точна в промежуточных.",
+    "p5_ladder": "Темпай — пуш; 1-шантен — максимум один опасный сброс; 2+ — фолд. Лестница формализует компромисс между скоростью и риском. Она проста и устойчива, но не учитывает цену руки и место так тонко, как турнирные школы.",
+    "zero": "Стандартное решение против риичи плюс чек-лист из 18 судзи и порога «10 опасных». Школа учит быстро принимать решение по шаблону и проверять его чек-листом. Она хороша для тренировки дисциплины, но её числа требуют калибровки под правила.",
+    "asapin": "Число атакующих 1/2/3 задаёт режим; формальный темпай наступает в районе 12–15 ходов с поправкой на доры. Школа связывает решение с числом угроз и временем. Она хорошо работает в динамичных раздачах, но требует аккуратной оценки «атакующего».",
+    "kawamura": "Тип задачи определяется триггерами: скорость, контроль стола, ситуативная эффективность. Внутри задачи школа задаёт свои приоритеты сброса. Она гибка, но менее алгоритмична, чем табличные школы.",
+    "fukuchi": "Четыре параметра — цена, качество формы, близость к темпаю и очки или место — задают режим. Пуш из темпая в рянмен оправдан, когда цена не меньше половины средней руки соперника. Школа сильна в объяснении push/fold; числовые пороги зависят от регламента.",
+    "akochan": "Школа повторяет логику EV-поиска: сравнивает EV сброса с EV фолда и учитывает явный флаг скорости. Она ближе всего к машинной оценке, но в проекте используется как эвристический прокси. Её решения чувствительны к параметрам EV-модели.",
+    "chinese": "Фазовая защита: до темпая атака при хороших формах, после темпая соперника — только безопасные тайлы. Школа делит раздачу на фазы и меняет допустимость сбросов. Она полезна как консервативная рамка, но может недооценивать позднюю контратаку.",
+    "atodzuke": "Откладывает фиксацию яку, сохраняя пары, якухаи и опции смены плана. Школа ценит вариативность выше немедленной скорости. Она хороша в руках с неопределённой целью, но может замедлять очевидные решения.",
+    "j1_akukan": "Пространственный стиль Андо смотрит на порядок заходов и поток стола. При мёртвой руке он меняет темп и выбирает безопасный сброс. Школа трудно формализуема и в проекте используется как эвристика; её выводы требуют осторожности.",
+    "j2_janki": "«Демон-воробей» Сакураи оценивает состояние поля: поле пар, тихая или бурная раздача. Форма поля важнее абстрактного EV; решения меняются в зависимости от того, держит ли стол пары. Школа плохо проверяема числами и остаётся экспериментальной.",
+    "j3_tsuchida": "Система Цутиды строит игру вокруг пар и суй-рангов A–D. Ожидания ранжируются 1/9 > 2/5/8 > 4/6 > 3/7, а пары рассматриваются как ресурс. Школа даёт конкретные правила, но расходится с классической эффективностью.",
+    "j4_nakiyomi": "Теоремы чтения звонков Ямамото сужают ожидания по типу объявления, форме источника и порядку сбросов. Они не просто повышают ранг опасности, а снимают запрет с тайлов, которые чтением исключены. Школа сильна в объяснении, но требует контекста и может ошибаться на нестандартных звонках.",
+    "j5_tetsunaki": "«Железный звонок» Хориути ломает готовый менцу ради яку или красной доры. Звонок рассматривается и как ускорение, и как информационный канал; школа допускает агрессивные открытия. Она повышает темп, но ухудшает защиту и предсказуемость.",
+    "j6_oi": "Ои и RMU допускают ранний фолд с первого хода, если рука пустая, а выплаты и место делают риск невыгодным. Школа ставит место и форму выплат выше чистой скорости. Она особенно уместна в турнирах с умой; в свободной игре может быть слишком пассивной.",
+    "j7_hirasawa": "Хирасава формализует 32 правила звонка: кейтен, шесть блоков, запрет второго звона по якухаю, «манган виден — беги». Школа учит оценивать, что даёт объявление и что оно отнимает. Она практична, но часть правил контекстна и требует проверки.",
+    "am1_reach": "Reach Mahjong использует A/B укэирэ и лестницу таацу 4→1 как tie-breaker. Школа близка к чистой эффективности, но добавляет турнирную дисциплину. Она хорошо работает как база, но не заменяет защиты.",
+    "am2_lpy": "LPY и Riichi Nomi NYC опираются на 18 судзи, окно сакигири, кейтен третьего ряда, дама-пороги и south 2. Школа смешивает эффективность, защиту и турнирные приоритеты. Она практична для американских правил, но не все пороги переносимы.",
+    "r4_tesuji": "Тесудзи и Лига сохраняют яку и хорошее ожидание, если разрыв укэирэ мал. Школа не гонится за максимальным укэирэ ценой потери ценности. Она полезна в руках с хрупким яку, но может недооценивать чистое ускорение.",
+}
+
+META_SCHOOL_LONG_DESCRIPTIONS: dict[str, str] = {
+    "e1_ema": "EMA и WRC — турнирный регламент: ума 15/5, отсутствие красных, кириаге, без агари-яме. Он задаёт целевую функцию места и правила, а не выбор тайла. В проекте это мета-школа уровня 0–1.",
+    "e2_mers": "MERS — рейтинг EMA: база по местам, веса, затухание и формула «5 + 80 %». Он превращает серию турниров в сезонный рейтинг. Для проекта это пример целевой функции сезона.",
+    "e3_dmjl": "DMJL — немецкая лига: средний результат за ханчан плюс freeze и посев. Она сглаживает дисперсию и поощряет стабильность. Для проекта это сезонная мета-школа.",
+    "e4_ffmj": "FFMJ — французская мета: top-3/4 из 6–8 с отбросом худшего. Она вознаграждает пиковые результаты и наказывает провалы. Для проекта это пример рейтинговой цели.",
+    "e5_nmb": "NMB — нидерландская система best-5-of-6, пропуск = 0. Она требует регулярности и наказывает отсутствие. Для проекта это сезонная цель.",
+    "e6_ukma": "UKMA и MUKRS — день-дублирование, top-80 % + top-8, top-3 % селекция. Система сочетает массовость и элитный отбор. Для проекта это мета-школа отбора.",
+    "e7_wrl": "World Riichi League использует μ/σ-рейтинг и confidence; формулы не опубликованы. Он задаёт байесовскую рамку силы и неопределённости. Для проекта это мета-школа с ограниченной проверяемостью.",
+    "am3_arml": "ARML — американская лига со скользящей умой по составу стола и различием «лига vs турнир». Она учитывает силу поля, а не только место. Для проекта это пример адаптивной мета-школы.",
+    "am4_ara": "ARA, USPML и RNO — американский контур: RNO-регламент, basengo 1500, Q-points, μ/σ. Это среда и рейтинг, а не правило тайла. Для проекта это мета-школа места.",
+    "r1_rr": "RR и CRR — российский рейтинг: формула 0,5A+0,5B, топ-4 с общим знаменателем, десем. Он связывает турниры в национальный рейтинг. Для проекта это мета-школа места.",
+    "r2_rrc": "RRC — российский регламент: ума 30/10, акадоры, без запада, агари-яме и тоби, чомбо −40000. Он задаёт конкретную целевую функцию ханчана. Для проекта это профиль правил.",
+    "r3_pantheon": "Mahjong Pantheon — платформа и рейтинг: ratingDelta и условная ума по числу минусовых игроков; пресет rrc v1.5. Она соединяет регламент и обсчёт. Для проекта это инструментальная мета-школа.",
+    "r5_duplicate": "Дубликатный риичи сравнивает результат с копией той же раздачи и считает отклонение в IMP. Он убирает раздачу-лотерею и измеряет решение. Для проекта это мета-школа сравнения.",
+    "r6_cup": "Кубок «Японского дома» использует среднее место → очки → дисперсию, без умы и оки. Он ранжирует по стабильности места. Для проекта это историческая мета-школа.",
+}
+
+for _school in SCHOOL_DEFS:
+    _school["long_description"] = SCHOOL_LONG_DESCRIPTIONS[_school["id"]]
+for _meta in META_SCHOOL_DEFS:
+    _meta["long_description"] = META_SCHOOL_LONG_DESCRIPTIONS[_meta["id"]]
+
 STATE_DEFS: list[dict[str, str]] = [
     {"id": "free", "name": "Свободная игра", "glyph": "✧", "color": "#7fd6a1", "description": "Нет явной угрозы; максимизируем скорость и цену."},
     {"id": "push", "name": "Пуш", "glyph": "▲", "color": "#ff8f6b", "description": "Полная атака: допустимы все сбросы, приоритет — скорость/цена."},
     {"id": "mawashi", "name": "Маваши", "glyph": "◐", "color": "#f0c96b", "description": "Гибрид: сбрасываем судзи и безопаснее, сохраняя темпай."},
     {"id": "betaori", "name": "Бетаори", "glyph": "▼", "color": "#6fa8ff", "description": "Полный фолд: только безопасные тайлы."},
-    {"id": "formal", "name": "Формальный темпай", "glyph": "◇", "color": "#c79bff", "description": "Держим темпай ради ничьей/ренчана; сбросы не ухудшают сянтен."},
+    {"id": "formal", "name": "Формальный темпай", "glyph": "◇", "color": "#c79bff", "description": "Держим темпай ради ничьей/ренчана; сбросы не ухудшают шантен."},
     {"id": "sasikomi", "name": "Сасикоми", "glyph": "⇄", "color": "#ff6f9e", "description": "Наброс не меняет наше место в финальной раздаче."},
 ]
 _STATE_BY_ID = {state["id"]: state for state in STATE_DEFS}
@@ -280,6 +335,8 @@ class TileFacts:
     notes: list[str] = field(default_factory=list)
     dora: bool = False
     red: bool = False
+    wait_winrate: float = 0.0
+    safety_level: int = 6
 
 
 @dataclass
@@ -290,7 +347,6 @@ class SchoolVerdict:
     reason: str
 
 
-KABE_SAFE = {1: [2], 2: [1, 3], 3: [1, 2], 4: [2, 6], 5: [3, 7], 6: [4, 8], 7: [8, 9]}
 SAFE_RESERVE_DANGER = 6.0
 POINTS_BY_HAN = {0: 0, 1: 1000, 2: 2000, 3: 5200, 4: 7700, 5: 8000, 6: 12000, 7: 12000, 8: 16000, 9: 16000, 10: 16000, 11: 24000, 12: 24000, 13: 32000}
 
@@ -413,98 +469,13 @@ def _value_profile(engine: RuleEngine, actor: int, tiles: list[Tile], counts: tu
 
 def _danger_for_player(engine: RuleEngine, actor: int, index: int, player: int, visible: tuple[int, ...],
                        thresholds: dict[str, float]) -> tuple[str, float, list[str]]:
-    hand = engine._hands[player]
-    notes: list[str] = []
-    discards = hand.discards
-    discard_types = {tile_type(tile) for tile in discards}
-    if index in discard_types:
-        return "100%", 0.0, [f"гэнбуцу P{player + 1}"]
-    last_tile = engine._last_discarded_tile
-    if last_tile is not None and tile_type(last_tile) == index and player != engine._last_discarded_player:
-        return "100%", 0.0, ["временный фуритен"]
-    rank = index % 9 + 1
-    base = (index // 9) * 9 if index < 27 else None
-    dora = _dora_types(engine)
-    dealer_mult = thresholds["common.dealer_danger_mult"] if player == engine.game_state.dealer else 1.0
-    if index >= 27:
-        copies = visible[index]
-        if copies >= 4:
-            danger, label = 0.0, "100%"
-        elif copies == 3:
-            danger, label = 0.3, "AAA"
-        elif copies == 2:
-            danger, label = 2.2, "A"
-        elif copies == 1:
-            danger, label = 4.9, "B"
-        else:
-            danger, label = 6.2, "B-"
-    else:
-        if rank == 1:
-            suji = base + 3 in discard_types
-            danger, label = (1.9, "A+") if suji else (8.0, "CC")
-            if suji:
-                notes.append(f"судзи P{player + 1}")
-        elif rank == 9:
-            suji = base + 5 in discard_types
-            danger, label = (1.9, "A+") if suji else (8.0, "CC")
-            if suji:
-                notes.append(f"судзи P{player + 1}")
-        elif rank in {2, 8}:
-            suji = base + 4 in discard_types
-            danger, label = (4.0, "B+") if suji else (9.2, "DDD")
-            if suji:
-                notes.append(f"судзи P{player + 1}")
-        elif rank in {3, 7}:
-            endpoint = base + (5 if rank == 3 else 3)
-            suji = endpoint in discard_types
-            danger, label = (5.6, "B") if suji else (10.1, "DD")
-            if suji:
-                notes.append(f"судзи P{player + 1}")
-        else:
-            endpoints = [base + (rank - 4), base + (rank + 2)]
-            hits = sum(1 for endpoint in endpoints if 0 <= endpoint - base < 9 and endpoint in discard_types)
-            if hits >= 2:
-                danger, label = 2.4, "AAA"
-                notes.append(f"полное судзи P{player + 1}")
-            elif hits == 1:
-                danger, label = 8.1, "C"
-                notes.append(f"полусудзи P{player + 1}")
-            else:
-                danger, label = 13.9, "D"
-        for k, targets in KABE_SAFE.items():
-            if rank in targets and visible[base + k - 1] >= 4:
-                danger *= 0.55
-                notes.append(f"кабе P{player + 1}")
-                break
-        for tile in discards[:6]:
-            d_index = tile_type(tile)
-            if d_index >= 27 or d_index // 9 != index // 9:
-                continue
-            d_rank = d_index % 9 + 1
-            if rank < 5 and 5 > d_rank > rank and d_rank - rank <= 2:
-                danger *= 0.8
-                notes.append(f"сотогава P{player + 1}")
-                break
-            if rank > 5 and 5 < d_rank < rank and rank - d_rank <= 2:
-                danger *= 0.8
-                notes.append(f"сотогава P{player + 1}")
-                break
-        for turn_no, tile in enumerate(discards):
-            d_index = tile_type(tile)
-            if d_index >= 27 or d_index // 9 != index // 9:
-                continue
-            gap = abs(d_index % 9 + 1 - rank)
-            if turn_no < 6 and gap == 2:
-                danger += thresholds["d2.senki_penalty"]
-                notes.append("сэнки-судзи")
-            elif turn_no >= 6 and gap == 1:
-                danger += thresholds["d2.ura_penalty"]
-                notes.append("ура-судзи")
-    if index in dora:
-        danger *= thresholds["common.dora_danger_mult"]
-        notes.append("дора")
-    danger *= dealer_mult
-    return label, max(0.0, danger), notes
+    return tile_danger(
+        engine, actor, index, player, visible,
+        dealer_mult=thresholds["common.dealer_danger_mult"],
+        dora_mult=thresholds["common.dora_danger_mult"],
+        senki_penalty=thresholds["d2.senki_penalty"],
+        ura_penalty=thresholds["d2.ura_penalty"],
+    )
 
 
 def _safety_profile(engine: RuleEngine, actor: int, tile: Tile, visible: tuple[int, ...],
@@ -517,7 +488,11 @@ def _safety_profile(engine: RuleEngine, actor: int, tile: Tile, visible: tuple[i
     for player in threats.players:
         label, danger, detail = _danger_for_player(engine, actor, index, player, visible, thresholds)
         if not engine._hands[player].is_riichi:
-            danger *= thresholds["common.open_danger_factor"]
+            hand = engine._hands[player]
+            danger *= ht.open_threat_factor(
+                len(hand.melds), len(hand.discards) + 1,
+                base=thresholds["common.open_danger_factor"],
+            )
         if danger >= worst_danger:
             worst_rank, worst_danger, notes = label, danger, detail
     return worst_rank, min(100.0, worst_danger), list(dict.fromkeys(safety_notes + notes)), safety_score
@@ -548,9 +523,12 @@ def _threat_info(engine: RuleEngine, actor: int, turn: int, thresholds: dict[str
         if hand.melds:
             open_hands.append(player)
             meld_count = len(hand.melds)
-            if meld_count >= int(thresholds["common.open_tenpai_melds"]) or meld_count >= 3:
-                likely.append(player)
-            elif meld_count >= 1 and len(hand.discards) >= int(thresholds["common.open_tenpai_turn"]):
+            if (
+                meld_count >= int(thresholds["common.open_tenpai_melds"])
+                or meld_count >= 3
+                or (meld_count >= 1 and len(hand.discards) >= int(thresholds["common.open_tenpai_turn"]))
+                or (meld_count >= 1 and ht.open_tenpai_chance(meld_count, turn) >= 0.5)
+            ):
                 likely.append(player)
     players = sorted(set(riichi_players) | set(open_hands))
     for player in players:
@@ -741,7 +719,7 @@ def _school_s1(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
     mode = "free"
     return mode, _verdict_map(
         raw, _eff_score, lambda f: True, mode,
-        lambda f, v: f"сянтен {f.shanten}, укэирэ {f.ukeire} ({f.ukeire_kinds} видов)",
+        lambda f, v: f"шантен {f.shanten}, укэирэ {f.ukeire} ({f.ukeire_kinds} видов)",
     )
 
 
@@ -759,7 +737,7 @@ def _school_s2(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
     if mode == "push":
         return mode, _verdict_map(
             raw, _eff_score, lambda f: True, mode,
-            lambda f, v: f"первый удар: сянтен {f.shanten}, укэирэ {f.ukeire}",
+            lambda f, v: f"первый удар: шантен {f.shanten}, укэирэ {f.ukeire}",
         )
     return mode, _verdict_map(
         raw, _safe_score, lambda f: f.danger <= 8.0 or f.safety_rank == "100%", mode,
@@ -858,11 +836,15 @@ def _school_v2(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
             if facts.min_points >= th["common.price_haneman"]:
                 riichi_ok = False
             base += 120 if riichi_ok else -160
+            if f.wait_winrate and f.wait_winrate <= 0.40:
+                base -= 25
         else:
             if facts.min_points >= th["v2.dama_min_value"]:
                 base += 60
             if facts.turn <= th["v2.dama_upgrade_turn"] and f.ukeire_kinds >= th["v2.dama_upgrade_kinds"]:
                 base += 40
+            if f.wait_winrate >= 0.55:
+                base += 25
         return base
 
     def reason(f: TileFacts, verdict: str) -> str:
@@ -922,8 +904,8 @@ def _school_d1(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
     safe_ids = {f.option_id for f in safe_sorted}
 
     return mode, _verdict_map(
-        raw, _safe_score, lambda f: f.danger <= 7.0 or f.option_id in safe_ids, mode,
-        lambda f, v: f"фолд: ранг {f.safety_rank}, опасность {f.danger:.1f}%, запас анпай {facts.safe_reserve}",
+        raw, _safe_score, lambda f: f.danger <= 7.0 or f.option_id in safe_ids or f.safety_level <= 3, mode,
+        lambda f, v: f"фолд: ур. {f.safety_level}/6, ранг {f.safety_rank}, опасность {f.danger:.1f}%, запас анпай {facts.safe_reserve}",
         soft_fn=lambda f: f.danger <= 10.0,
     )
 
@@ -949,7 +931,7 @@ def _school_d2(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
 
     return mode, _verdict_map(
         raw, lambda f: _safe_score(f), allowed, mode,
-        lambda f, v: f"чтение: опасность {f.danger:.1f}% (ранг {f.safety_rank})",
+        lambda f, v: f"чтение: ур. {f.safety_level}/6, опасность {f.danger:.1f}% (ранг {f.safety_rank})",
         soft_fn=lambda f: f.danger <= gate + 4.0,
     )
 
@@ -979,7 +961,7 @@ def _school_d3(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
             return True
         if mode == "mawashi":
             return f.danger <= th["state.mawashi_max_danger"] and f.shanten <= facts.current_shanten
-        return f.danger <= 8.0
+        return f.danger <= 8.0 or f.safety_level <= 4
 
     def score(f: TileFacts) -> float:
         if mode == "push":
@@ -990,7 +972,7 @@ def _school_d3(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
 
     return mode, _verdict_map(
         raw, score, allowed, mode,
-        lambda f, v: f"режим {mode}: риск {f.danger:.1f}%, цена угрозы {facts.opponent_value}",
+        lambda f, v: f"режим {mode}: ур. {f.safety_level}/6, риск {f.danger:.1f}%, цена угрозы {facts.opponent_value}",
         soft_fn=lambda f: f.danger <= 12.0,
     )
 
@@ -1014,6 +996,18 @@ def _ev_context(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) ->
 
 def _school_p3(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> tuple[str, dict[str, SchoolVerdict]]:
     needed = (facts.gap_above + 1) if facts.gap_above is not None else 0
+    last_fourth: float | None = None
+    if facts.is_last_round and facts.rank in {3, 4}:
+        other_rank = 4 if facts.rank == 3 else 3
+        other_player = next((player for player in range(4) if facts.ranks[player] == other_rank), None)
+        if facts.dealer == facts.actor:
+            relation = "dealer"
+        elif other_player is not None and facts.dealer == other_player:
+            relation = "4th_dealer" if facts.rank == 3 else "3rd_dealer"
+        else:
+            relation = "4th_nd" if facts.rank == 3 else "3rd_nd"
+        gap = (facts.gap_below if facts.rank == 3 else facts.gap_above) or 0
+        last_fourth = ht.all_last_fourth_chance(gap, facts.rank, relation)
     if not facts.is_last_round:
         mode = "free"
         if facts.threats.level and facts.rank == 1 and facts.gap_below is not None and facts.gap_below >= th["p3.small_gap"]:
@@ -1022,6 +1016,10 @@ def _school_p3(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
         mode = "betaori" if (facts.gap_below or 0) >= th["p3.small_gap"] else "mawashi"
     elif facts.rank == 4:
         mode = "push"
+    elif facts.rank == 3 and last_fourth is not None and last_fourth >= 0.65:
+        mode = "push"
+    elif facts.rank == 3 and last_fourth is not None and last_fourth <= 0.25:
+        mode = "betaori"
     elif needed <= th["p3.needed_max_hand"]:
         mode = "push"
     elif facts.tenpai:
@@ -1047,7 +1045,8 @@ def _school_p3(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
 
     def reason(f: TileFacts, verdict: str) -> str:
         need = f"; нужно {needed} очк." if needed else ""
-        return f"место {facts.rank}, режим {mode}{need}"
+        p4 = f"; P(4-е) {last_fourth:.0%}" if last_fourth is not None else ""
+        return f"место {facts.rank}, режим {mode}{need}{p4}"
 
     return mode, _verdict_map(raw, score, allowed, mode, reason, soft_fn=lambda f: f.danger <= 12.0)
 
@@ -1114,7 +1113,7 @@ def _school_p5(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) -> 
 
     return mode, _verdict_map(
         raw, score, allowed, mode,
-        lambda f, v: f"лестница: сянтен {facts.current_shanten}; риск сброса {f.danger:.1f}%",
+        lambda f, v: f"лестница: шантен {facts.current_shanten}; риск сброса {f.danger:.1f}%",
         soft_fn=lambda f: f.danger <= 13.0,
     )
 
@@ -1342,7 +1341,7 @@ def _school_chinese(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]
 
     return mode, _verdict_map(
         raw, score, allowed, mode,
-        lambda f, v: f"кит. цикл: сянтен {facts.current_shanten}, форма {'хор.' if any(x.form_good for x in raw) else 'слаб.'}, урон {f.danger:.1f}%",
+        lambda f, v: f"кит. цикл: шантен {facts.current_shanten}, форма {'хор.' if any(x.form_good for x in raw) else 'слаб.'}, урон {f.danger:.1f}%",
         soft_fn=lambda f: f.danger <= 12.0,
     )
 
@@ -1364,7 +1363,7 @@ def _school_atodzuke(raw: list[TileFacts], facts: HandFacts, th: dict[str, float
 
     return mode, _verdict_map(
         raw, score, lambda f: True, mode,
-        lambda f, v: f"атодзуке: сохраняем пары/якухай; сянтен {f.shanten}, укэирэ {f.ukeire}",
+        lambda f, v: f"атодзуке: сохраняем пары/якухай; шантен {f.shanten}, укэирэ {f.ukeire}",
         soft_fn=lambda f: f.dora,
     )
 
@@ -1374,7 +1373,7 @@ def _suji_wait_rank(f: TileFacts) -> str:
         return "—"
     index = tile_type(f.tile)
     if index >= 27:
-        return "почётный"
+        return "достоинство"
     rank = index % 9 + 1
     if rank in (1, 9):
         return "1/9"
@@ -1401,7 +1400,7 @@ def _school_j1_akukan(raw: list[TileFacts], facts: HandFacts, th: dict[str, floa
     mode = "push" if facts.threats.level else "free"
     return mode, _verdict_map(
         raw, _eff_score, lambda f: True, mode,
-        lambda f, v: f"Пространственный стиль: контроль порядка заходов; сянтен {f.shanten}, укэирэ {f.ukeire}",
+        lambda f, v: f"Пространственный стиль: контроль порядка заходов; шантен {f.shanten}, укэирэ {f.ukeire}",
     )
 
 
@@ -1426,7 +1425,7 @@ def _school_j2_janki(raw: list[TileFacts], facts: HandFacts, th: dict[str, float
     mode = "free"
     return mode, _verdict_map(
         raw, _eff_score, lambda f: True, mode,
-        lambda f, v: f"Демон-воробей: бурная/тихая раздача по доре и рекам; сянтен {f.shanten}",
+        lambda f, v: f"Демон-воробей: бурная/тихая раздача по доре и рекам; шантен {f.shanten}",
     )
 
 
@@ -1471,7 +1470,7 @@ def _school_j4_nakiyomi(raw: list[TileFacts], facts: HandFacts, th: dict[str, fl
         mode = "free"
         return mode, _verdict_map(
             raw, _eff_score, lambda f: True, mode,
-            lambda f, v: f"Чтение звонков: нет угроз; сянтен {f.shanten}",
+            lambda f, v: f"Чтение звонков: нет угроз; шантен {f.shanten}",
         )
     open_read = bool(facts.threats.open_hands)
     bonus = th["j4.suji_bonus"]
@@ -1520,7 +1519,7 @@ def _school_j5_tetsunaki(raw: list[TileFacts], facts: HandFacts, th: dict[str, f
     mode = "free"
     return mode, _verdict_map(
         raw, _eff_score, lambda f: True, mode,
-        lambda f, v: f"Железный звонок: собираем форму; сянтен {f.shanten}",
+        lambda f, v: f"Железный звонок: собираем форму; шантен {f.shanten}",
     )
 
 
@@ -1552,7 +1551,7 @@ def _school_j6_oi(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]) 
     mode = "free" if not facts.threats.level else "push"
     return mode, _verdict_map(
         raw, _eff_score, lambda f: True, mode,
-        lambda f, v: f"Ои/RMU: сянтен {f.shanten}, укэирэ {f.ukeire}",
+        lambda f, v: f"Ои/RMU: шантен {f.shanten}, укэирэ {f.ukeire}",
     )
 
 
@@ -1585,7 +1584,7 @@ def _school_j7_hirasawa(raw: list[TileFacts], facts: HandFacts, th: dict[str, fl
     mode = "free"
     return mode, _verdict_map(
         raw, _eff_score, lambda f: True, mode,
-        lambda f, v: f"Хирасава: собираем форму; сянтен {f.shanten}",
+        lambda f, v: f"Хирасава: собираем форму; шантен {f.shanten}",
     )
 
 
@@ -1622,7 +1621,7 @@ def _school_am2_lpy(raw: list[TileFacts], facts: HandFacts, th: dict[str, float]
         mode = "free"
         return mode, _verdict_map(
             raw, _eff_score, lambda f: True, mode,
-            lambda f, v: f"LPY: нет угроз; сянтен {f.shanten}",
+            lambda f, v: f"LPY: нет угроз; шантен {f.shanten}",
         )
     turn = facts.turn
     if facts.tenpai and turn <= th["am2.sakigiri_end"]:
@@ -1741,16 +1740,22 @@ def _tile_facts(engine: RuleEngine, actor: int, option: ActionSpec, facts: HandF
     )
     shape = _hand_shape(engine, actor, remaining, counts)
     if shanten == 0:
-        form_good = kinds >= int(thresholds["common.good_wait_min_kinds"]) and ukeire >= int(thresholds["common.good_wait_min_copies"])
-        wait_label = f"{kinds} вид. / {ukeire} жив."
-        form_score = kinds * 2.0 + ukeire * 0.5
+        wait_winrate = ht.wait_winrate_proxy(kinds, ukeire)
+        form_good = wait_winrate >= ht.GOOD_WAIT_WINRATE or (
+            kinds >= int(thresholds["common.good_wait_min_kinds"])
+            and ukeire >= int(thresholds["common.good_wait_min_copies"])
+        )
+        wait_label = f"{kinds} вид. / {ukeire} жив. · {wait_winrate:.0%}"
+        form_score = max(wait_winrate * 10.0, kinds * 2.0 + ukeire * 0.5)
     else:
+        wait_winrate = 0.0
         form_good = False
         wait_label = f"до темпая {shanten} · тацу {shape['taatsu']}"
         form_score = shape["taatsu"] + shape["kanchan"] * 0.5
     safety_rank, danger, safety_notes, safety_score = _safety_profile(
         engine, actor, tile, facts.visible, facts.threats, thresholds
     )
+    safety_level = ht.safety_level_from_danger(danger) if facts.threats.level else 0
     dora_types = _dora_types(engine)
     index = tile_type(tile)
     notes = list(dict.fromkeys(value_notes + [wait_label] + safety_notes))
@@ -1778,6 +1783,8 @@ def _tile_facts(engine: RuleEngine, actor: int, option: ActionSpec, facts: HandF
         notes=notes,
         dora=index in dora_types,
         red=tile.is_red_dora,
+        wait_winrate=wait_winrate,
+        safety_level=safety_level,
     )
 
 
@@ -1834,20 +1841,27 @@ def _kan_facts(engine: RuleEngine, actor: int, option: ActionSpec, facts: HandFa
     )
     shape = _hand_shape(child, actor, tiles_all, counts_all)
     if shanten == 0:
-        form_good = kinds >= int(thresholds["common.good_wait_min_kinds"]) and ukeire >= int(thresholds["common.good_wait_min_copies"])
-        wait_label = f"после кана: {kinds} вид. / {ukeire} жив."
-        form_score = kinds * 2.0 + ukeire * 0.5
+        wait_winrate = ht.wait_winrate_proxy(kinds, ukeire)
+        form_good = wait_winrate >= ht.GOOD_WAIT_WINRATE or (
+            kinds >= int(thresholds["common.good_wait_min_kinds"])
+            and ukeire >= int(thresholds["common.good_wait_min_copies"])
+        )
+        wait_label = f"после кана: {kinds} вид. / {ukeire} жив. · {wait_winrate:.0%}"
+        form_score = max(wait_winrate * 10.0, kinds * 2.0 + ukeire * 0.5)
     elif shanten > 0:
+        wait_winrate = 0.0
         form_good = False
         wait_label = f"после кана: до темпая {shanten} · тацу {shape['taatsu']}"
         form_score = shape["taatsu"] + shape["kanchan"] * 0.5
     else:
+        wait_winrate = 1.0
         form_good = True
         wait_label = "риншан-цумо"
         form_score = 100.0
     safety_rank, danger, safety_notes, safety_score = _safety_profile(
         child, actor, discard_tile, visible, facts.threats, thresholds
     )
+    safety_level = ht.safety_level_from_danger(danger) if facts.threats.level else 0
     lead = (
         "риншан-цумо после кана"
         if rinshan_win
@@ -1877,6 +1891,8 @@ def _kan_facts(engine: RuleEngine, actor: int, option: ActionSpec, facts: HandFa
         danger=danger,
         same_original=counts_all[index],
         notes=notes,
+        wait_winrate=wait_winrate,
+        safety_level=safety_level,
         dora=index in _dora_types(child),
         red=bool(getattr(discard_tile, "is_red_dora", False)),
     )
@@ -1938,7 +1954,7 @@ def _state_analysis(raw: list[TileFacts], facts: HandFacts, thresholds: dict[str
                 safest = sorted(discards_only, key=lambda f: f.danger)[:2]
                 allowed = safest
             best = _top_ids(raw, allowed, lambda f: (-f.ukeire, f.shanten, f.danger))
-            reason = "судзи и безопаснее, не ломая текущий сянтен"
+            reason = "судзи и безопаснее, не ломая текущий шантен"
         elif sid == "betaori":
             allowed = [f for f in discards_only if f.danger <= 8.0]
             if not allowed:
@@ -1953,7 +1969,7 @@ def _state_analysis(raw: list[TileFacts], facts: HandFacts, thresholds: dict[str
             if not allowed:
                 allowed = sorted(discards_only, key=lambda f: (f.shanten, f.danger))[:2]
             best = _top_ids(raw, allowed, lambda f: (f.danger, f.shanten))
-            reason = "держать темпай; выбираем самый безопасный из сохраняющих сянтен"
+            reason = "держать темпай; выбираем самый безопасный из сохраняющих шантен"
         elif sid == "sasikomi":
             if sasikomi_active:
                 allowed = [f for f in discards_only if f.danger >= 8.0]
@@ -2041,6 +2057,16 @@ def _tsumo_payload(engine: RuleEngine, option: ActionSpec, facts: HandFacts,
         "state_best": state_ids,
         "state_allowed": state_ids,
         "notes": [reason],
+        "reference": {
+            "model": "immediate-win",
+            "ev": points,
+            "best_ev": points,
+            "regret": 0.0,
+            "rank": 1,
+            "options": 1,
+            "best_option": option.id,
+            "vote_share": 1.0,
+        },
     }
 
 
@@ -2112,6 +2138,15 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
             if verdict.verdict == "best":
                 best_schools[option_id].append(school_id)
 
+    # Reference decision-quality model: the akochan-style EV proxy already used
+    # by the akochan school. It is a comparable point value across options, so
+    # regret = best_ev - option_ev is a decision-quality residual for step B.
+    reference_scores = {item.option_id: _ev_value(item, facts, th) for item in raw}
+    best_reference = max(reference_scores.values())
+    reference_order = sorted(reference_scores, key=lambda oid: (-reference_scores[oid], oid))
+    reference_rank = {oid: index + 1 for index, oid in enumerate(reference_order)}
+    reference_best = reference_order[0] if reference_order else None
+
     evaluated_options = discard_options + kan_options
     for option in evaluated_options:
         item = by_option.get(option.id)
@@ -2128,6 +2163,16 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
             }
             for sid in verdicts
         }
+        reference = {
+            "model": "akochan-ev-proxy",
+            "ev": round(reference_scores[option.id], 1),
+            "best_ev": round(best_reference, 1),
+            "regret": round(best_reference - reference_scores[option.id], 1),
+            "rank": reference_rank[option.id],
+            "options": len(raw),
+            "best_option": reference_best,
+            "vote_share": round(len(best_schools[option.id]) / max(1, len(SCHOOL_DEFS)), 3),
+        }
         option.payload["evaluation"] = {
             "actor": actor,
             "criteria": {
@@ -2136,12 +2181,14 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
                 "ukeire": item.ukeire,
                 "ukeire_kinds": item.ukeire_kinds,
                 "wait": item.wait_label,
+                "wait_winrate": round(item.wait_winrate, 3),
                 "form_good": item.form_good,
                 "min_han": item.min_han,
                 "min_points": item.min_points,
                 "pot_han": item.pot_han,
                 "pot_points": item.pot_points,
                 "safety_rank": item.safety_rank,
+                "safety_level": item.safety_level,
                 "danger": round(item.danger, 1),
                 "safe_reserve": facts.safe_reserve,
                 "threat": facts.threats.label,
@@ -2158,6 +2205,7 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
             "ukeire": item.ukeire,
             "value_han": item.min_han,
             "safety": round(item.safety_score, 1),
+            "reference": reference,
         }
 
     tsumo_attached = False

@@ -83,6 +83,7 @@ async function loadConfig() {
   state.stateDefs = payload.states;
   renderThresholds();
   renderLegend();
+  renderSchoolDescriptions();
 }
 
 function thresholdValue(key) {
@@ -170,6 +171,7 @@ function renderLegend() {
     const row = el("div", "legend-entry");
     row.append(schoolBadge(def));
     row.append(el("span", "", def.status ? `${def.name} · ${def.status}` : def.name));
+    row.title = def.description;
     node.append(row);
   }
   if (state.metaSchoolDefs.length) {
@@ -188,6 +190,31 @@ function renderLegend() {
     row.append(stateBadge(def));
     row.append(el("span", "", def.name));
     node.append(row);
+  }
+}
+
+function renderSchoolDescriptions() {
+  const node = $("school-descriptions");
+  if (!node) return;
+  node.replaceChildren();
+  node.append(el("h3", "", "Подробно о школах"));
+  const groups = [
+    ["Школы", state.schoolDefs],
+    ["Мета-школы", state.metaSchoolDefs],
+  ];
+  for (const [title, defs] of groups) {
+    if (!defs.length) continue;
+    node.append(el("h4", "", title));
+    for (const def of defs) {
+      const details = document.createElement("details");
+      details.className = "school-description";
+      const summary = document.createElement("summary");
+      summary.append(schoolBadge(def, "tiny"));
+      summary.append(el("span", "", def.status ? `${def.name} · ${def.status}` : def.name));
+      details.append(summary);
+      details.append(el("p", "", def.long_description || def.description));
+      node.append(details);
+    }
   }
 }
 
@@ -329,6 +356,7 @@ async function selectGame(file) {
     state.data = null;
     state.compliance = null;
     state.complianceStale = false;
+    $("profile-result").replaceChildren(el("div", "empty-state", "Профиль ещё не рассчитан."));
     renderGameMeta();
     renderGames();
     await Promise.all([loadTimeline(), loadCompliance()]);
@@ -1061,7 +1089,7 @@ function renderEvaluation(options) {
   const headRow = el("tr");
   const baseHeaders = [
     { label: "Ход", cls: "move-head" },
-    { label: "Сянтен", cls: "col-shanten" },
+    { label: "Шантен", cls: "col-shanten" },
     { label: "Укэирэ", cls: "col-ukeire" },
     { label: "Цена\nмин.", cls: "header-wrap col-price" },
     { label: "Потен\nциал", cls: "header-wrap col-potential" },
@@ -1070,6 +1098,7 @@ function renderEvaluation(options) {
     { label: "Анпай", cls: "col-safe" },
     { label: "Угроза", cls: "col-threat" },
     { label: "Место+очки", cls: "place-head" },
+    { label: "EV\nрегрет", cls: "header-wrap col-regret" },
   ];
   for (const header of baseHeaders) {
     headRow.append(el("th", header.cls, header.label));
@@ -1128,6 +1157,16 @@ function renderEvaluation(options) {
     row.append(el("td", "", criteria.safe_reserve));
     row.append(el("td", "threat-cell", criteria.threat));
     row.append(el("td", "place-cell", criteria.place));
+    const reference = evaluation.reference;
+    const regretCell = el("td", "regret-cell", "—");
+    if (reference && Number.isFinite(Number(reference.regret))) {
+      const regret = Number(reference.regret);
+      regretCell.textContent = `${regret > 0 ? "+" : ""}${regret.toFixed(0)}`;
+      regretCell.classList.add(regret <= 0.5 ? "regret-good" : regret <= 3 ? "regret-mid" : "regret-bad");
+      regretCell.title = `Эталон ${reference.model}: EV ${formatNumber(reference.ev)}, лучший ${formatNumber(reference.best_ev)}, регрет ${formatNumber(reference.regret)}; место ${reference.rank}/${reference.options}, голосов школ ${(Number(reference.vote_share) * 100).toFixed(0)} %`;
+      if (Number(reference.rank) === 1) row.classList.add("reference-best");
+    }
+    row.append(regretCell);
     for (const def of state.schoolDefs) {
       const verdict = evaluation.schools?.[def.id];
       if (!verdict) {
@@ -1290,7 +1329,7 @@ async function renderLogEvents() {
 function switchTab(tab) {
   state.activeTab = tab;
   document.querySelectorAll(".tab").forEach((button) => button.classList.toggle("active", button.dataset.tab === tab));
-  ["stats", "rules", "log"].forEach((name) => { $(`tab-${name}`).hidden = name !== tab; });
+  ["stats", "profile", "rules", "log"].forEach((name) => { $(`tab-${name}`).hidden = name !== tab; });
   if (tab === "log") renderLogEvents();
 }
 
@@ -1383,6 +1422,238 @@ function renderStats(result) {
     ? "Среднее изменение очков в текущей раздаче; ветвление только по ходам, отмеченным школами или состояниями."
     : "Среднее изменение очков в текущей раздаче; перебор всех легальных ходов.";
   node.append(el("p", "fineprint", `${metricNote} Вероятности относятся к текущей раздаче и выбранной ветке.`));
+}
+
+function backtestTable(title, headers, rows) {
+  const block = el("div", "backtest-block");
+  block.append(el("h4", "", title));
+  const table = el("table", "stats-table");
+  const thead = el("thead");
+  const headerRow = el("tr");
+  headers.forEach((label) => headerRow.append(el("th", "", label)));
+  thead.append(headerRow);
+  table.append(thead);
+  const tbody = el("tbody");
+  rows.forEach((cells) => {
+    const row = el("tr");
+    cells.forEach((cell) => {
+      if (cell instanceof Node) row.append(cell);
+      else row.append(el("td", "", cell));
+    });
+    tbody.append(row);
+  });
+  table.append(tbody);
+  block.append(table);
+  return block;
+}
+
+async function runBacktest() {
+  const button = $("run-backtest");
+  button.disabled = true;
+  await withLoading(async () => {
+    try {
+      const compare = $("backtest-compare").checked;
+      const params = new URLSearchParams({ compare: compare ? "1" : "0" });
+      if (Object.keys(state.thresholdOverrides).length) {
+        params.set("thresholds", JSON.stringify(state.thresholdOverrides));
+      }
+      const payload = await api(`/api/backtest?${params.toString()}`);
+      renderBacktest(payload);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function renderBacktest(payload) {
+  const node = $("backtest-result");
+  node.replaceChildren();
+  $("backtest-count").textContent = `${payload.games} игр · ${payload.decisions} решений`;
+  if (!payload.games) {
+    node.append(el("div", "empty-state", "В локальном архиве нет поддерживаемых игр."));
+    return;
+  }
+  const summary = el("div", "stats-summary");
+  summary.append(el("span", "summary-chip", `${payload.games} игр`));
+  summary.append(el("span", "summary-chip", `${payload.rounds} раздач`));
+  summary.append(el("span", "summary-chip", `${payload.decisions} решений`));
+  summary.append(el("span", "summary-chip", `${Number(payload.elapsed || 0).toFixed(1)} с`));
+  if (payload.cached) summary.append(el("span", "summary-chip", "из кэша"));
+  if (Number(payload.games) < 20 || Number(payload.decisions) < 20000) {
+    summary.append(el("span", "summary-chip warning", "мало данных: дымовой тест"));
+  }
+  const overrides = Object.keys(state.thresholdOverrides).length;
+  if (overrides) summary.append(el("span", "summary-chip", `порогов изменено: ${overrides}`));
+  node.append(summary);
+
+  node.append(backtestTable(
+    "Опасность сброса",
+    ["Уровень", "Сэмплов", "Набросов", "Факт", "Прогноз"],
+    payload.danger.map((row) => [
+      `${row.level} · ${row.name}`,
+      formatNumber(row.samples),
+      formatNumber(row.deals),
+      `${Number(row.rate).toFixed(1)} %`,
+      `${Number(row.predicted).toFixed(1)} %`,
+    ]),
+  ));
+  node.append(backtestTable(
+    "Форма ожидания",
+    ["Ожидание", "Сэмплов", "Побед", "Факт", "Прогноз"],
+    payload.wait.map((row) => [
+      row.bucket,
+      formatNumber(row.samples),
+      formatNumber(row.wins),
+      `${Number(row.rate).toFixed(1)} %`,
+      `${Number(row.predicted).toFixed(1)} %`,
+    ]),
+  ));
+  node.append(backtestTable(
+    "Хорошая / слабая форма",
+    ["Форма", "Сэмплов", "Побед", "Факт", "Прогноз"],
+    payload.form.map((row) => [
+      row.bucket,
+      formatNumber(row.samples),
+      formatNumber(row.wins),
+      `${Number(row.rate).toFixed(1)} %`,
+      `${Number(row.predicted).toFixed(1)} %`,
+    ]),
+  ));
+
+  const legacy = payload.legacy_schools || {};
+  const hasLegacy = Object.keys(legacy).length > 0;
+  const headers = ["Школа", "Лучший ход", "Допустимый"];
+  if (hasLegacy) headers.push("Старые пороги", "Δ лучший");
+  const rows = payload.schools.map((school) => {
+    const cells = [
+      `${school.glyph} ${school.short}`,
+      `${Number(school.percent).toFixed(1)} %`,
+      `${Number(school.accepted_percent).toFixed(1)} %`,
+    ];
+    if (hasLegacy) {
+      const old = Number((legacy[school.id] || {}).percent || 0);
+      const delta = Number(school.percent) - old;
+      const deltaClass = delta > 0.05 ? "delta-positive" : delta < -0.05 ? "delta-negative" : "";
+      cells.push(`${old.toFixed(1)} %`);
+      cells.push(el("td", deltaClass, `${delta > 0 ? "+" : ""}${delta.toFixed(1)} п.п.`));
+    }
+    return cells;
+  });
+  node.append(backtestTable("Согласие школ", headers, rows));
+  node.append(el(
+    "p",
+    "fineprint",
+    "Опасность считается только на сбросах при активной угрозе; процент побед — только на тэмпай-сбросах с живыми аутами. Фактические сбросы — выбор игрока: опасные тайлы реже сбрасывают, поэтому наблюдаемая доля может быть ниже прогноза; это аудит, а не контрфактическая оценка. Таблица wait_winrate построена по риичи-ожиданиям, а сюда попадают все тэмпай-сбросы, включая даматен, поэтому факт ниже прогноза. Δ ≈ 0 в сравнении порогов ожидаемо: меняются только четыре порога, форма и опасность общие, а на малом архиве большинство лучших ходов не меняется. Для калибровки нужен больший архив, а не 9 игр.",
+  ));
+}
+
+async function runProfile() {
+  if (!state.game) {
+    toast("Сначала выберите игру.", true);
+    return;
+  }
+  const button = $("run-profile");
+  button.disabled = true;
+  await withLoading(async () => {
+    try {
+      const params = new URLSearchParams({ file: state.game.file });
+      if (Object.keys(state.thresholdOverrides).length) {
+        params.set("thresholds", JSON.stringify(state.thresholdOverrides));
+      }
+      const payload = await api(`/api/profile?${params.toString()}`);
+      renderProfile(payload);
+    } catch (error) {
+      toast(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function profileTopSchools(top) {
+  const box = el("div", "profile-top");
+  top.forEach((school) => {
+    const chip = el("span", "summary-chip", `${school.glyph} ${school.short} · ${Number(school.percent).toFixed(1)} %`);
+    chip.title = `${school.name}: лучший ход ${school.matches}/${school.percent} %, допустимый ${school.accepted_percent} %`;
+    box.append(chip);
+  });
+  return box;
+}
+
+function profileQuality(quality) {
+  const box = el("div", "profile-quality");
+  box.append(el("span", "summary-chip", `ср. регрет ${Number(quality.avg_regret).toFixed(1)}`));
+  box.append(el("span", "summary-chip", `точных ${Number(quality.exact_share).toFixed(1)} %`));
+  box.append(el("span", "summary-chip", `потерь ${Number(quality.loss_share).toFixed(1)} %`));
+  box.append(el("span", "summary-chip", `макс ${Number(quality.max_regret).toFixed(0)}`));
+  return box;
+}
+
+function profileSituations(situations) {
+  const table = el("table", "stats-table");
+  const thead = el("thead");
+  const head = el("tr");
+  ["Ситуация", "Решений", "Топ-школа", "Ср. регрет", "Точных"].forEach((label) => head.append(el("th", "", label)));
+  thead.append(head);
+  table.append(thead);
+  const body = el("tbody");
+  situations.forEach((item) => {
+    const row = el("tr");
+    row.append(el("td", "", item.label));
+    row.append(el("td", "", formatNumber(item.decisions)));
+    const top = item.top?.[0];
+    row.append(el("td", "", top ? `${top.glyph} ${top.short} · ${Number(top.percent).toFixed(1)} %` : "—"));
+    row.append(el("td", "", Number(item.quality.avg_regret).toFixed(1)));
+    row.append(el("td", "", `${Number(item.quality.exact_share).toFixed(1)} %`));
+    body.append(row);
+  });
+  table.append(body);
+  const box = el("div", "profile-situations");
+  box.append(table);
+  return box;
+}
+
+function renderProfile(payload) {
+  const node = $("profile-result");
+  node.replaceChildren();
+  if (!payload.players?.length) {
+    node.append(el("div", "empty-state", "В этой игре нет размеченных решений."));
+    return;
+  }
+  const summary = el("div", "stats-summary");
+  summary.append(el("span", "summary-chip", `${payload.games} игр`));
+  summary.append(el("span", "summary-chip", `${payload.rounds} раздач`));
+  summary.append(el("span", "summary-chip", `${payload.players.length} игроков`));
+  summary.append(el("span", "summary-chip", `${Number(payload.elapsed || 0).toFixed(1)} с`));
+  if (payload.cached) summary.append(el("span", "summary-chip", "из кэша"));
+  node.append(summary);
+
+  payload.players.forEach((player) => {
+    const card = el("div", "profile-card");
+    const head = el("div", "profile-head");
+    const title = el("div");
+    title.append(el("strong", "", `P${player.player + 1} · ${player.name}`));
+    const meta = [];
+    if (player.dan !== null && player.dan !== undefined) meta.push(`дан ${player.dan}`);
+    if (player.rate !== null && player.rate !== undefined) meta.push(`рейт ${Number(player.rate).toFixed(1)}`);
+    meta.push(`${player.games} игр`);
+    meta.push(`${player.decisions} решений`);
+    title.append(el("div", "muted", meta.join(" · ")));
+    head.append(title);
+    head.append(el("span", "summary-chip", `${player.situations.length} ситуаций`));
+    card.append(head);
+    card.append(profileTopSchools(player.top || []));
+    card.append(profileQuality(player.quality));
+    card.append(profileSituations(player.situations));
+    node.append(card);
+  });
+  node.append(el(
+    "p",
+    "fineprint",
+    "EV-регрет — разница между лучшей и выбранной EV по akochan-прокси; 0 означает лучший ход эталона. Это описательная метрика, не доказательство причинного эффекта. Профиль по одной игре — дымовой тест; для устойчивых выводов нужен архив и ранги игроков.",
+  ));
 }
 
 let mjsWatchTimer = null;
@@ -1550,12 +1821,13 @@ function bindEvents() {
   document.querySelectorAll(".tab").forEach((button) => button.addEventListener("click", () => switchTab(button.dataset.tab)));
   $("stats-method").addEventListener("change", updateStatsMethod);
   $("run-stats").addEventListener("click", runStats);
+  $("run-backtest").addEventListener("click", runBacktest);
+  $("run-profile").addEventListener("click", runProfile);
   $("mahjong-table").addEventListener("wheel", (event) => {
     if (!event.ctrlKey) return;
     event.preventDefault();
     setTableZoom(state.tableZoom + (event.deltaY < 0 ? 0.08 : -0.08));
   }, { passive: false });
-  $("table-zoom").addEventListener("dblclick", () => setTableZoom(1));
 
   document.addEventListener("keydown", (event) => {
     if (["INPUT", "SELECT", "TEXTAREA"].includes(event.target.tagName)) return;

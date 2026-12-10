@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -83,6 +84,14 @@ class SchoolDefinitionTests(unittest.TestCase):
         self.assertFalse(meta_ids & ids)
         for item in META_SCHOOL_DEFS:
             self.assertEqual(item.get("status"), "не реализовано")
+
+    def test_every_school_has_detailed_description(self):
+        for item in SCHOOL_DEFS + META_SCHOOL_DEFS:
+            text = item.get("long_description", "")
+            self.assertTrue(text, item["id"])
+            sentences = [part for part in re.split(r"[.!?]+", text) if part.strip()]
+            self.assertGreaterEqual(len(sentences), 3, item["id"])
+            self.assertLessEqual(len(sentences), 15, item["id"])
 
 
 class EvaluationTests(unittest.TestCase):
