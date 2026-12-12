@@ -101,7 +101,7 @@
 - [x] UI: вкладка «Профиль стиля», колонка «EV-регрет» в оценках ходов,
   подсветка лучшего хода эталона.
 - [x] API: `/api/profile` с кэшем `.cache/profile/`; XML-логи отдают `dan/rate`.
-- [x] `tests/test_profile.py`: 5 тестов. Весь набор — **86 тестов, 3 пропуска,
+- [x] `tests/test_profile.py`: 5 тестов. Весь набор — **104 теста, 3 пропуска,
   OK** (проверить повторно после правок UI).
 - [x] `docs/06-goal-and-roadmap.md`: цель, гипотезы H1–H4, данные/ранги,
   шаги A–E, критерий успеха.
@@ -109,6 +109,58 @@
 Данные: MJAI-архив содержит только `names` (без `dan/rate/player_id`);
 XML-логи содержат `dan/rate`. Для H1/H3/H4 нужна идентичность игроков и
 разброс рангов — это шаг C.
+
+## Сделано: подготовка интеграции Mortal (2026-12-11)
+
+- [x] `release/riichi_lab/mortal_review.py`: нейтральный sidecar-формат
+  (schema_version 1), валидатор, `best/regret/rank`, `reference_payload`.
+- [x] `tests/test_mortal_review.py`: 5 тестов; весь набор — **104 теста,
+  3 пропуска, OK**.
+- [x] `docs/08-mortal-integration.md`: варианты (mjai-reviewer Docker,
+  Mortal-S42 ONNX, core AGPL, внешний сервис, offline sidecar), рекомендация,
+  этапы и стопоры.
+- [ ] Модель/ONNX/Docker-образ не скачаны; Python 3.15, отсутствие encoder и
+  mapping action space — блокеры live-интеграции.
+
+## Сделано: логи Tokujou/Joukyuu и XML-базы (2026-12-11)
+
+- [x] Проверка публичных архивов: готового 4P Tokujou/Joukyuu архива нет;
+  все крупные датасеты Houou-only; официальный `scb` содержит сводки без ID.
+- [x] `tools/tenhou_raw.py`: `sync-index` (scb-метаданные, 20-мин throttle,
+  одна сессия, size-check), `parse` (CSV по tier/игрокам/±pt), `game`
+  (полный лог по известному ID), `queue-scc` (ID из локальных scc-индексов),
+  `download-queue` (очередь известных ID; resume).
+- [x] `tools/tenhou_games_loop.bat`: циклическая загрузка полных игр из
+  `queue.txt`/scc; одна сессия, 2 с между играми, 100 игр/батч.
+- [x] `tests/test_tenhou_raw.py`: 9 тестов; весь набор — **104 теста,
+  3 пропуска, OK**.
+- [x] `docs/09-tenhou-lower-lobbies.md`: tier-коды, ограничения, ToS, команды.
+- [x] Извлечены 17 годовых SQLite `2009–2025.db` из
+  `tenhou-original-xml.tar`; всего **4 268 054 записи** (4p hanchan
+  2 465 373), `<UN dan/rate>` есть во всех проверенных годах (Houou).
+
+## Сделано: поиск архивов Mahjong Soul (2026-12-11)
+
+- [x] Проверка HF/Kaggle/Zenodo/IA: готового архива MJS ниже Jade нет;
+  `nikketryhard` содержит только Jade (玉) + Throne (王座), 2019–2026.
+- [x] Уточнены комнаты/ранги: Bronze→Silver→Gold→Jade→Throne; Jade = 玉の間,
+  Gold = 金の間; mode_id и rank-поля есть в raw protobuf, но не в MJAI.
+- [x] `docs/10-mahjong-soul-ranks.md`: что доступно, Gold через amae/скрейп,
+  Silver/Bronze только свои/добровольные реплеи, ToS/PD-риски.
+- [ ] Массовый сбор Gold не выполнялся: нужен CAP-ключ amae и MJS-аккаунт.
+
+## Сделано: Шаг C — идентичность и ранги (2026-12-11)
+
+- [x] `tools/extract_tenhou_ranks.py`: dan/rate/sx из XML-баз в SQLite
+  (`games`, `player_games`, `players`), `name_key` как псевдо-ID.
+- [x] `tools/convert_mjai_to_mjlog.py --rank-db`: подмешивает `dan/rate/sx`
+  в `<UN>` по `game_id`.
+- [x] `tests/test_extract_tenhou_ranks.py`: 4 теста; весь набор — **104 теста,
+  3 пропуска, OK**.
+- [x] `docs/11-identity-and-ranks.md`: схема, ограничения, H1–H4.
+- [x] Полная сборка `player_games.sqlite` по 4p hanchan: **2 465 361**
+  уникальная игра, 9 861 444 строки, 13 188 `name_key`; 2,23 ГБ.
+  Проверен join: MJAI-игра 2025 после `--rank-db` даёт реальные dan/rate.
 
 ## Открыто: проверка и мелочи
 

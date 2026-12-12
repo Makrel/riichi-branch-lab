@@ -22,6 +22,7 @@ the installed package metadata and on their PyPI pages.
 | Component | License | Copyright / notes |
 |---|---|---|
 | `release/vendor/mjlog2mjai` | MIT | Copyright (c) 2017 moto. Full license text: `release/vendor/mjlog2mjai/LICENSE`. Used for parsing Tenhou MJLOG data. |
+| `tools/mjs_to_mjai_lite` | Apache-2.0 | Adapted from [NikkeTryHard/tenhou-to-mjai](https://github.com/NikkeTryHard/tenhou-to-mjai), Copyright the project authors. Full license text: `tools/mjs_to_mjai_lite/LICENSE`; attribution: `tools/mjs_to_mjai_lite/NOTICE.md`. Converts Mahjong Soul `GameDetailRecords` to MJAI. |
 | `release/web/userscripts/majsoul-branchlab.user.js` | MIT (decoder/converter parts), AGPL-3.0-only (project modifications) | The Mahjong Soul WebSocket capture, protobuf decoder, game parser and tenhou.net/6 converter are adapted from [AsaChiri/majsoul-naga](https://github.com/AsaChiri/majsoul-naga) (MIT, downloaded 2026-12-09). The NAGA submission, cookie access and credential-related code were removed; the local Branch Lab import and UI are project modifications. Full MIT text: `release/web/userscripts/AsaChiri-majsoul-naga.LICENSE`. |
 
 The MIT notices for `mjlog2mjai` and the adapted userscript must be preserved
@@ -143,6 +144,9 @@ Git repository by `.gitignore` and is not part of the published source tree.
 - MIT applies to the listed Python dependencies, the vendored `mjlog2mjai`
   code and the adapted userscript decoder/converter parts, with their own
   notices preserved.
+- Apache-2.0 applies to `tools/mjs_to_mjai_lite`, adapted from
+  `NikkeTryHard/tenhou-to-mjai`; its license and notice are kept beside the
+  source.
 - Third-party research texts and Tenhou/Mahjong Soul data are excluded from the
   AGPL grant and require separate permission for redistribution. The legacy
   tile variants have been removed; only CC0 FluffyStuff PNGs remain.

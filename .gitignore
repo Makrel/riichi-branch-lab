@@ -25,8 +25,12 @@ release/games/
 # Downloaded HF archives (Tenhou/Mahjong Soul logs, large and not for publication)
 datasets/
 
+# Mortal sidecars may contain player data; keep local
+release/mortal-reviews/
+
 # Local temporary workspace
 unsloth-tmp/
+hf_tree.json
 
 # Local credentials (never commit)
 id.bat

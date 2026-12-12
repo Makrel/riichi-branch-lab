@@ -8,9 +8,12 @@ current hand on a pass.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pyriichi.rules import RuleEngine
+
+if TYPE_CHECKING:
+    from .mortal_review import MortalReview
 
 from .engine import ActionSpec, apply_action, clone_engine, kuikae_forbidden_types, ranks
 from .evaluation import _shanten_cached, _ukeire, counts_34, tile_type
@@ -516,7 +519,11 @@ def _evaluate_actor(engine: RuleEngine, actor: int, alternatives: list[ActionSpe
 
 
 def evaluate_call_options(engine: RuleEngine, options: list[ActionSpec],
-                          thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
+                          thresholds: dict[str, Any] | None = None, *,
+                          mortal_review: "MortalReview | None" = None,
+                          round_index: int | None = None,
+                          event_index: int | None = None,
+                          reference_source: str = "auto") -> dict[str, Any]:
     from pyriichi.rules import GameAction
 
     th = resolve_thresholds(thresholds)
@@ -544,6 +551,28 @@ def evaluate_call_options(engine: RuleEngine, options: list[ActionSpec],
         payloads, analysis = _evaluate_actor(engine, actor, alternatives, facts, th)
         if not payloads:
             continue
+        if mortal_review is not None and round_index is not None and event_index is not None:
+            decision = mortal_review.decision(round_index, event_index, actor)
+            if decision is not None:
+                option_ids = [option.id for option in alternatives]
+                mortal_payloads = {
+                    option_id: mortal_review.reference_payload(
+                        round_index, event_index, actor, option_id
+                    )
+                    for option_id in option_ids
+                    if option_id in decision.options
+                }
+                complete = len(mortal_payloads) == len(option_ids)
+                for option in alternatives:
+                    payload = payloads.get(option.id)
+                    mortal_payload = mortal_payloads.get(option.id)
+                    if payload is None or mortal_payload is None:
+                        continue
+                    payload["mortal"] = mortal_payload
+                    if complete and reference_source in {"auto", "mortal"}:
+                        payload["reference"] = mortal_payload
+                    elif reference_source == "mortal":
+                        payload["mortal_fallback"] = "sidecar missing or incomplete"
         evaluated.append(actor)
         if first_analysis is None:
             first_analysis = analysis

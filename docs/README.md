@@ -20,6 +20,15 @@
 | [05-worklog.md](05-worklog.md) | Пошаговый журнал сессии 2 (уборка + два бага) для продолжения с места обрыва |
 | [06-goal-and-roadmap.md](06-goal-and-roadmap.md) | Цель проекта: «интуиция» как устойчивый положительный остаток качества решений; гипотезы H1–H4, данные/ранги, шаги A–E и критерий успеха |
 | [07-glossary.md](07-glossary.md) | Самодостаточный словарь терминов риичи, аналитики проекта, школ, данных и UI; правило пополнения |
+| [08-mortal-integration.md](08-mortal-integration.md) | Варианты интеграции Mortal, sidecar-формат, этапы, стопоры и лицензионные ограничения |
+| [09-tenhou-lower-lobbies.md](09-tenhou-lower-lobbies.md) | Что доступно по логам Tokujou/Joukyuu, tier-коды, инструмент `tools/tenhou_raw.py`, правила Tenhou и ранги в XML-архиве |
+| [10-mahjong-soul-ranks.md](10-mahjong-soul-ranks.md) | Mahjong Soul: комнаты/ранги, публичные архивы Jade/Throne, Gold/Silver/Bronze, поля protobuf и ToS-ограничения |
+| [11-identity-and-ranks.md](11-identity-and-ranks.md) | Шаг C: dan/rate из XML-баз, `name_key` как псевдо-ID, join MJAI по `game_id`, ограничения H1/H3/H4 |
+| [12-low-rank-tenhou-sources.md](12-low-rank-tenhou-sources.md) | Почему массовый сбор низкоранговых логов Tenhou невозможен: nodocchi, WebSocket-наблюдатель, арифметика объёма и легальные альтернативы |
+| [13-riichi-city-low-rooms.md](13-riichi-city-low-rooms.md) | Riichi City Star/Moon: официальная Log Library только Galaxy/Sun, отдельные логи по ID, отсутствие массового источника и ограничения ToS |
+| [14-sustained-failure-corpus.md](14-sustained-failure-corpus.md) | Корпус «устойчивый неуспех»: 10 тыс.–2 млн логов опытных слабых игроков через нижний процентиль MJS Gold, арифметика и ограничения |
+| [15-amae-pilot.md](15-amae-pilot.md) | Amae-koromo: рейтинговые полосы low/medium/high, пилот 100 игр, стриминговый селектор, SQLite-индекс и конвертация `recordData → mjlog` для S42 |
+| [16-environment-restore.md](16-environment-restore.md) | Полное восстановление рабочего окружения на новом ПК: приложение, тесты, данные, Python 3.12/Mortal-S42, Rust-конвертер и типовые ошибки |
 
 ## Коротко о состоянии
 
@@ -32,6 +41,10 @@
     его копии в руке — теперь и мельд, и рука адресуют **экземпляр** тайла
     (`called_index`, `"last_draw": true`).
 - Причина обоих багов одна: сравнение тайлов **по значению** вместо экземпляра.
-- Тесты: `python -m unittest discover -s tests` из корня — 45 тестов, OK
-  (3 пропуска — тесты на санма-логи, если подходящего примера нет).
-  Тестов-регрессий именно на два старых бага пока нет (см. `04-next-steps.md`).
+- Amae-пилот: 100 игр сконвертированы в mjlog, S42-sidecar готов
+  (53 850 решений); по полосам high/medium/low средний Q-регрет
+  0.2677/0.3715/0.5503, bootstrap-разницы значимы. Детали — `15-amae-pilot.md`.
+- Тесты: `release\.venv\Scripts\python.exe -m unittest discover -s tests`
+  из корня — 131 тест, OK (3 пропуска — тесты на санма-логи, если
+  подходящего примера нет). Тестов-регрессий именно на два старых бага
+  пока нет (см. `04-next-steps.md`).

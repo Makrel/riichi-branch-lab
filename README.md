@@ -18,6 +18,10 @@ Copyright (c) 2026 Makrel.
 в [docs/06-goal-and-roadmap.md](docs/06-goal-and-roadmap.md).
 
 Словарь всех специальных терминов проекта — [docs/07-glossary.md](docs/07-glossary.md).
+План интеграции Mortal как эталонной политики — [docs/08-mortal-integration.md](docs/08-mortal-integration.md).
+Логи нижних лобби Tenhou и инструмент загрузки — [docs/09-tenhou-lower-lobbies.md](docs/09-tenhou-lower-lobbies.md).
+Mahjong Soul: комнаты, ранги и архивы — [docs/10-mahjong-soul-ranks.md](docs/10-mahjong-soul-ranks.md).
+Шаг C — идентичность и ранги Tenhou — [docs/11-identity-and-ranks.md](docs/11-identity-and-ranks.md).
 
 ## Что делает
 
@@ -94,13 +98,16 @@ release\start.bat
 `start.bat` создаёт/использует `release\.venv`, ставит зависимости из
 `release/requirements.txt` и запускает локальный сервер (по умолчанию порт 8877).
 
+Полная инструкция для нового ПК, включая Python, тесты, локальные данные,
+Mortal-S42 и Rust-конвертер: [`docs/16-environment-restore.md`](docs/16-environment-restore.md).
+
 Проверка из корня проекта:
 
 ```bash
-python -m unittest discover -s tests
+release\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-Текущее состояние: **86 тестов, 3 пропуска** при наличии локальных логов в
+Текущее состояние: **131 тест, 3 пропуска** при наличии локальных логов в
 `release/games/` (в Git не входят). В чистом клоне без логов часть
 интеграционных сценариев пропускается: они строятся по локальным логам.
 

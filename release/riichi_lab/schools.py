@@ -29,6 +29,7 @@ from .evaluation import (
     tile_type,
 )
 from .mjlog import tile_key, unique_tiles
+from .mortal_review import MortalReview
 
 # ---------------------------------------------------------------------------
 # Threshold schema (editable live from the UI)
@@ -2071,7 +2072,11 @@ def _tsumo_payload(engine: RuleEngine, option: ActionSpec, facts: HandFacts,
 
 
 def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
-                     thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
+                     thresholds: dict[str, Any] | None = None, *,
+                     mortal_review: MortalReview | None = None,
+                     round_index: int | None = None,
+                     event_index: int | None = None,
+                     reference_source: str = "auto") -> dict[str, Any]:
     th = resolve_thresholds(thresholds)
     tsumo_options = [option for option in options if option.kind == "tsumo"]
     discard_options = [option for option in options if option.kind in {"discard", "riichi"}]
@@ -2080,7 +2085,13 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
         if any(option.kind in {"pass", "ron", "pon", "chi", "kan"} for option in options):
             from .calls import evaluate_call_options
 
-            return evaluate_call_options(engine, options, thresholds)
+            return evaluate_call_options(
+                engine, options, thresholds,
+                mortal_review=mortal_review,
+                round_index=round_index,
+                event_index=event_index,
+                reference_source=reference_source,
+            )
         for option in tsumo_options:
             if option.actor is None:
                 continue
@@ -2094,6 +2105,10 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
     actor = discard_options[0].actor
     if actor is None:
         return _neutral_analysis()
+    mortal_round = round_index if round_index is not None else getattr(engine, "_lab_round_index", None)
+    mortal_decision = None
+    if mortal_review is not None and mortal_round is not None and event_index is not None:
+        mortal_decision = mortal_review.decision(mortal_round, event_index, actor)
     facts = _hand_facts(engine, actor, th)
     raw: list[TileFacts] = []
     by_option: dict[str, TileFacts] = {}
@@ -2138,14 +2153,41 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
             if verdict.verdict == "best":
                 best_schools[option_id].append(school_id)
 
-    # Reference decision-quality model: the akochan-style EV proxy already used
-    # by the akochan school. It is a comparable point value across options, so
-    # regret = best_ev - option_ev is a decision-quality residual for step B.
-    reference_scores = {item.option_id: _ev_value(item, facts, th) for item in raw}
-    best_reference = max(reference_scores.values())
-    reference_order = sorted(reference_scores, key=lambda oid: (-reference_scores[oid], oid))
-    reference_rank = {oid: index + 1 for index, oid in enumerate(reference_order)}
-    reference_best = reference_order[0] if reference_order else None
+    # Reference decision-quality model: Mortal sidecar when the caller
+    # explicitly supplies a reviewed decision, otherwise the akochan-style EV
+    # proxy already used by the akochan school. A Mortal sidecar is only used
+    # as the reference when it covers every evaluated option; otherwise the
+    # proxy stays in place and the Mortal values remain available per option.
+    proxy_scores = {item.option_id: _ev_value(item, facts, th) for item in raw}
+    mortal_payloads: dict[str, dict[str, Any]] = {}
+    if mortal_review is not None and mortal_decision is not None and mortal_round is not None:
+        for item in raw:
+            payload = mortal_review.reference_payload(
+                mortal_round, int(event_index), actor, item.option_id
+            )
+            if payload is not None:
+                mortal_payloads[item.option_id] = payload
+    mortal_complete = bool(mortal_decision) and set(mortal_payloads) == set(by_option)
+    use_mortal = (
+        reference_source in {"auto", "mortal"}
+        and mortal_decision is not None
+        and mortal_complete
+    )
+
+    if use_mortal:
+        reference_scores = {oid: float(payload["ev"]) for oid, payload in mortal_payloads.items()}
+        best_reference = max(reference_scores.values())
+        reference_order = sorted(reference_scores, key=lambda oid: (-reference_scores[oid], oid))
+        reference_rank = {oid: index + 1 for index, oid in enumerate(reference_order)}
+        reference_best = reference_order[0] if reference_order else None
+        reference_source_label = "mortal-sidecar"
+    else:
+        reference_scores = proxy_scores
+        best_reference = max(reference_scores.values())
+        reference_order = sorted(reference_scores, key=lambda oid: (-reference_scores[oid], oid))
+        reference_rank = {oid: index + 1 for index, oid in enumerate(reference_order)}
+        reference_best = reference_order[0] if reference_order else None
+        reference_source_label = "akochan-ev-proxy"
 
     evaluated_options = discard_options + kan_options
     for option in evaluated_options:
@@ -2163,16 +2205,26 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
             }
             for sid in verdicts
         }
-        reference = {
-            "model": "akochan-ev-proxy",
-            "ev": round(reference_scores[option.id], 1),
-            "best_ev": round(best_reference, 1),
-            "regret": round(best_reference - reference_scores[option.id], 1),
-            "rank": reference_rank[option.id],
-            "options": len(raw),
-            "best_option": reference_best,
-            "vote_share": round(len(best_schools[option.id]) / max(1, len(SCHOOL_DEFS)), 3),
-        }
+        if use_mortal:
+            reference = dict(mortal_payloads[option.id])
+            reference["vote_share"] = round(
+                len(best_schools[option.id]) / max(1, len(SCHOOL_DEFS)), 3
+            )
+        else:
+            reference = {
+                "model": "akochan-ev-proxy",
+                "ev": round(reference_scores[option.id], 1),
+                "best_ev": round(best_reference, 1),
+                "regret": round(best_reference - reference_scores[option.id], 1),
+                "rank": reference_rank[option.id],
+                "options": len(raw),
+                "best_option": reference_best,
+                "vote_share": round(len(best_schools[option.id]) / max(1, len(SCHOOL_DEFS)), 3),
+                "source": "akochan-ev-proxy",
+                "exact_threshold": 0.5,
+            }
+            if reference_source == "mortal":
+                reference["mortal_fallback"] = "sidecar missing or incomplete"
         option.payload["evaluation"] = {
             "actor": actor,
             "criteria": {
@@ -2207,6 +2259,8 @@ def evaluate_options(engine: RuleEngine, options: list[ActionSpec],
             "safety": round(item.safety_score, 1),
             "reference": reference,
         }
+        if option.id in mortal_payloads:
+            option.payload["evaluation"]["mortal"] = mortal_payloads[option.id]
 
     tsumo_attached = False
     for option in tsumo_options:

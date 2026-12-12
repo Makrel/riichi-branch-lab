@@ -1,0 +1,11 @@
+[package]
+name = "mjs-to-mjai-lite"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal Mahjong Soul GameDetailRecords to MJAI converter"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+serde_json = "1"

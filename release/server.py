@@ -65,6 +65,7 @@ PROFILE_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 PROFILE_LOCKS: dict[str, threading.Lock] = {}
 PROFILE_LOCK = threading.RLock()
 PROFILE_VERSION = "style-v1"
+MORTAL_REVIEW_DIR = Path(os.environ.get("RIICHI_MORTAL_REVIEWS", ROOT / "mortal-reviews"))
 IMPORT_BODY_LIMIT = 8 * 1024 * 1024
 
 
@@ -281,9 +282,11 @@ def get_compliance(game: GameLog, thresholds: dict[str, Any] | None, refresh: bo
         return payload
 
 
-def get_profile(game: GameLog, thresholds: dict[str, Any] | None, refresh: bool = False) -> dict[str, Any]:
+def get_profile(game: GameLog, thresholds: dict[str, Any] | None, refresh: bool = False,
+                mortal: bool = False) -> dict[str, Any]:
     th = resolve_thresholds(thresholds)
-    thash = f"{thresholds_hash(th)}-{PROFILE_VERSION}"
+    reference_source = "auto" if mortal else "proxy"
+    thash = f"{thresholds_hash(th)}-{PROFILE_VERSION}-{reference_source}"
     path = game.path.resolve()
     key = f"{path}:{game.path.stat().st_mtime_ns}:{thash}"
     with PROFILE_LOCK:
@@ -315,7 +318,10 @@ def get_profile(game: GameLog, thresholds: dict[str, Any] | None, refresh: bool 
                 return cached
         payload = compute_style_profile(
             [game.path], th, workers=min(8, os.cpu_count() or 4),
+            mortal_dir=MORTAL_REVIEW_DIR if mortal else None,
+            reference_source=reference_source,
         )
+        payload["reference_source"] = reference_source
         payload["cached"] = False
         try:
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -530,7 +536,8 @@ class Handler(BaseHTTPRequestHandler):
                 _require_supported(game)
                 thresholds = _parse_thresholds_param(query.get("thresholds", [""])[0])
                 refresh = query.get("refresh", ["0"])[0] in {"1", "true", "yes"}
-                self._send_json(get_profile(game, thresholds, refresh=refresh))
+                mortal = query.get("mortal", ["0"])[0] in {"1", "true", "yes"}
+                self._send_json(get_profile(game, thresholds, refresh=refresh, mortal=mortal))
                 return
             if parsed.path == "/api/timeline":
                 query = urllib.parse.parse_qs(parsed.query)

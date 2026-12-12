@@ -21,6 +21,7 @@ import argparse
 import gzip
 import json
 import os
+import sqlite3
 import sys
 import time
 import urllib.parse
@@ -52,6 +53,44 @@ RED_TYPES = {4, 13, 22}
 DRAW_LETTERS = "TUVW"
 DISCARD_LETTERS = "DEFG"
 WINDS = "ESWN"
+
+_RANK_DB: str | None = None
+_RANK_CONN: sqlite3.Connection | None = None
+
+
+def init_rank_db(path: str | Path | None) -> None:
+    global _RANK_DB, _RANK_CONN
+    if _RANK_CONN is not None:
+        _RANK_CONN.close()
+    _RANK_DB = str(path) if path else None
+    _RANK_CONN = None
+
+
+def lookup_rank(game_id: str) -> tuple[list[int], list[float], list[str]] | None:
+    global _RANK_CONN
+    if not _RANK_DB:
+        return None
+    if _RANK_CONN is None:
+        _RANK_CONN = sqlite3.connect(f"file:{_RANK_DB}?mode=ro", uri=True)
+    try:
+        rows = _RANK_CONN.execute(
+            "SELECT seat, dan, rate, sex FROM player_games WHERE game_id = ? ORDER BY seat",
+            (game_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    if not rows:
+        return None
+    dan = [-1] * 4
+    rate = [1500.0] * 4
+    sex = ["C"] * 4
+    for seat, dan_value, rate_value, sex_value in rows:
+        seat = int(seat)
+        if 0 <= seat < 4:
+            dan[seat] = int(dan_value)
+            rate[seat] = float(rate_value)
+            sex[seat] = str(sex_value or "C")
+    return dan, rate, sex
 
 
 def decompress(data: bytes) -> bytes:
@@ -217,9 +256,11 @@ class RoundState:
 
 
 class GameBuilder:
-    def __init__(self, events: list[dict], game_id: str) -> None:
+    def __init__(self, events: list[dict], game_id: str,
+                 rank: tuple[list[int], list[float], list[str]] | None = None) -> None:
         self.events = events
         self.game_id = game_id
+        self.rank = rank
         start = next((event for event in events if event.get("type") == "start_game"), {})
         self.names = [str(name) for name in start.get("names") or []]
         self.aka = bool(start.get("aka_flag", True))
@@ -531,6 +572,14 @@ class GameBuilder:
         if self.kyoku_first == 4:
             go_type &= ~0x08
         names = (self.names + ["P0", "P1", "P2", "P3"])[:4]
+        dan = "-1,-1,-1,-1"
+        rate = "1500.0,1500.0,1500.0,1500.0"
+        sex = "M,M,M,M"
+        if self.rank:
+            dan_values, rate_values, sex_values = self.rank
+            dan = ",".join(str(value) for value in dan_values)
+            rate = ",".join(str(value) for value in rate_values)
+            sex = ",".join(sex_values)
         meta = [
             ("GO", {"type": str(go_type), "lobby": "0"}),
             (
@@ -540,9 +589,9 @@ class GameBuilder:
                     "n1": urllib.parse.quote(names[1], safe=""),
                     "n2": urllib.parse.quote(names[2], safe=""),
                     "n3": urllib.parse.quote(names[3], safe=""),
-                    "dan": "-1,-1,-1,-1",
-                    "rate": "1500.0,1500.0,1500.0,1500.0",
-                    "sx": "M,M,M,M",
+                    "dan": dan,
+                    "rate": rate,
+                    "sx": sex,
                 },
             ),
             ("TAIKYOKU", {"oya": str(self.first_oya if self.first_oya is not None else 0)}),
@@ -555,8 +604,9 @@ class GameBuilder:
         return "".join(parts)
 
 
-def build_xml(events: list[dict], game_id: str) -> str:
-    return GameBuilder(events, game_id).build()
+def build_xml(events: list[dict], game_id: str,
+              rank: tuple[list[int], list[float], list[str]] | None = None) -> str:
+    return GameBuilder(events, game_id, rank=rank).build()
 
 
 def convert_one(task: tuple[str, str, int, bool, bool]) -> tuple[str, str, str, str | None]:
@@ -571,7 +621,7 @@ def convert_one(task: tuple[str, str, int, bool, bool]) -> tuple[str, str, str, 
         game_id = src.name[: -len(INPUT_SUFFIX)]
         raw = decompress(src.read_bytes()).decode("utf-8")
         events = [loads(line) for line in raw.split("\n") if line.strip()]
-        xml = build_xml(events, game_id).encode("utf-8")
+        xml = build_xml(events, game_id, rank=lookup_rank(game_id)).encode("utf-8")
         if not plain:
             xml = gzip.compress(xml, compresslevel=compresslevel, mtime=0)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -634,7 +684,16 @@ def main() -> None:
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--plain", action="store_true", help="write raw XML instead of gzip")
     parser.add_argument("--compresslevel", type=int, default=1)
+    parser.add_argument(
+        "--rank-db",
+        type=Path,
+        default=None,
+        help="SQLite from tools/extract_tenhou_ranks.py; injects UN dan/rate/sx by game_id",
+    )
     args = parser.parse_args()
+
+    if args.rank_db is not None and not args.rank_db.is_file():
+        raise SystemExit(f"rank db not found: {args.rank_db}")
 
     sources = args.sources or [DEFAULT_SRC]
     args.dest.mkdir(parents=True, exist_ok=True)
@@ -672,10 +731,17 @@ def main() -> None:
             )
 
     if args.jobs <= 1:
+        init_rank_db(args.rank_db)
         for task in base_tasks:
             handle(convert_one(task))
     else:
-        with ProcessPoolExecutor(max_workers=args.jobs) as executor:
+        pool_kwargs = {}
+        if args.rank_db is not None:
+            pool_kwargs = {
+                "initializer": init_rank_db,
+                "initargs": (str(args.rank_db),),
+            }
+        with ProcessPoolExecutor(max_workers=args.jobs, **pool_kwargs) as executor:
             batch: list[tuple[str, str, int, bool]] = []
             for task in base_tasks:
                 batch.append(task)

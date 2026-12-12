@@ -26,6 +26,7 @@ from .calls import evaluate_call_options
 from .compliance import _frame_call_evaluations, thresholds_hash
 from .engine import turn_options
 from .mjlog import GameLog
+from .mortal_review import load_mortal_review_for_game
 from .replay import build_timeline
 from .schools import SCHOOL_DEFS, evaluate_options, resolve_thresholds
 
@@ -89,10 +90,12 @@ def _add_quality(quality: dict[str, float], evaluation: dict[str, Any]) -> None:
     quality["samples"] += 1
     quality["sum_regret"] += regret
     quality["max_regret"] = max(quality["max_regret"], regret)
-    if regret <= 0.5:
-        quality["exact"] += 1
-    else:
-        quality["loss"] += 1
+    threshold = reference.get("exact_threshold", 0.5)
+    if threshold is not None:
+        if regret <= float(threshold):
+            quality["exact"] += 1
+        else:
+            quality["loss"] += 1
 
 
 def _phase(turn: int) -> str:
@@ -213,9 +216,14 @@ def _merge_player(target: dict[str, Any], source: dict[str, Any]) -> None:
         _merge_quality(dest["quality"], item["quality"])
 
 
-def _profile_round(args: tuple[str, int, dict[str, float]]) -> dict[int, dict[str, Any]]:
-    path, round_index, thresholds = args
+def _profile_round(args: tuple[str, int, dict[str, float], str | None, str]) -> dict[int, dict[str, Any]]:
+    path, round_index, thresholds, mortal_dir, reference_source = args
     game = GameLog.load(path)
+    try:
+        mortal = load_mortal_review_for_game(game.game_id, mortal_dir)
+    except Exception:
+        # A broken optional sidecar must not break the existing proxy mode.
+        mortal = None
     timeline = build_timeline(game, round_index)
     players: dict[int, dict[str, Any]] = {}
 
@@ -240,7 +248,13 @@ def _profile_round(args: tuple[str, int, dict[str, float]]) -> dict[int, dict[st
                 continue
             if engine._hands[engine._current_player].is_riichi:
                 continue
-            evaluate_options(engine, options, thresholds)
+            evaluate_options(
+                engine, options, thresholds,
+                mortal_review=mortal,
+                round_index=round_index,
+                event_index=frame.event_index,
+                reference_source=reference_source,
+            )
             actual = next((option for option in options if option.id == frame.realized), None)
             evaluation = actual.payload.get("evaluation") if actual else None
             if not evaluation or not evaluation.get("criteria"):
@@ -257,7 +271,13 @@ def _profile_round(args: tuple[str, int, dict[str, float]]) -> dict[int, dict[st
             continue
 
         if frame.kind == "call":
-            evaluate_call_options(engine, options, thresholds)
+            evaluate_call_options(
+                engine, options, thresholds,
+                mortal_review=mortal,
+                round_index=round_index,
+                event_index=frame.event_index,
+                reference_source=reference_source,
+            )
             pass_by_actor, calls_by_actor = _frame_call_evaluations(options)
             responses = (realized.payload or {}).get("responses", {}) if realized else {}
             riichi_players = {
@@ -286,6 +306,7 @@ def _profile_round(args: tuple[str, int, dict[str, float]]) -> dict[int, dict[st
                 if not _count_evaluation(player["overall"], evaluation):
                     continue
                 player["decisions"] += 1
+                _add_quality(player["quality"], evaluation)
                 item = _situation_entry(player, key, label)
                 _count_evaluation(item["entry"], evaluation)
                 _add_quality(item["quality"], evaluation)
@@ -293,14 +314,17 @@ def _profile_round(args: tuple[str, int, dict[str, float]]) -> dict[int, dict[st
 
 
 def compute_style_profile(paths: list[str | Path], thresholds: dict[str, Any],
-                          workers: int = 4) -> dict[str, Any]:
+                          workers: int = 4, *,
+                          mortal_dir: str | Path | None = None,
+                          reference_source: str = "proxy") -> dict[str, Any]:
     started = time.perf_counter()
     resolved = [Path(path) for path in paths]
-    jobs: list[tuple[str, int, dict[str, float]]] = []
+    mortal_dir_str = str(mortal_dir) if mortal_dir else None
+    jobs: list[tuple[str, int, dict[str, float], str | None, str]] = []
     for path in resolved:
         game = GameLog.load(path)
         for round_index in range(len(game.rounds)):
-            jobs.append((str(path), round_index, thresholds))
+            jobs.append((str(path), round_index, thresholds, mortal_dir_str, reference_source))
     merged: dict[str, dict[str, Any]] = {}
     for path in resolved:
         game = GameLog.load(path)
