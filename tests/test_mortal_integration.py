@@ -20,7 +20,7 @@ from riichi_lab.mortal_review import (
     load_mortal_review_for_game,
 )
 from riichi_lab.profile import compute_style_profile
-from riichi_lab.replay import build_timeline
+from riichi_lab.replay import ReplayAnalyzer, build_timeline
 from riichi_lab.schools import evaluate_options, resolve_thresholds
 
 
@@ -181,6 +181,34 @@ class MortalEvaluationTests(unittest.TestCase):
             )
         self.assertTrue(profile["players"])
         self.assertTrue(any(player["quality"]["samples"] > 0 for player in profile["players"]))
+
+    def test_branch_state_uses_sidecar_only_for_factual_frame(self):
+        frame, _, evaluated = self._turn_fixture()
+        self.frame = frame
+        review = self._review(evaluated)
+        analyzer = ReplayAnalyzer(cache_size=1)
+        factual = analyzer.branch_state(
+            self.game, 0, frame.index, [],
+            mortal_review=review, reference_source="auto",
+        )
+        factual_models = {
+            (option.get("payload", {}).get("evaluation") or {})
+            .get("reference", {}).get("model")
+            for option in factual["options"]
+        }
+        self.assertIn("mortal-test", factual_models)
+        alternate = next(option.id for option in evaluated if option.id != frame.realized)
+        branched = analyzer.branch_state(
+            self.game, 0, frame.index, [alternate],
+            mortal_review=review, reference_source="auto",
+        )
+        branched_models = {
+            (option.get("payload", {}).get("evaluation") or {})
+            .get("reference", {}).get("model")
+            for option in branched["options"]
+        }
+        self.assertNotIn("mortal-test", branched_models)
+        self.assertEqual(branched_models, {"akochan-ev-proxy"})
 
     def test_call_sidecar_becomes_reference(self):
         frame = None

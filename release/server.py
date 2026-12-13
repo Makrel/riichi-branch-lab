@@ -31,6 +31,7 @@ from riichi_lab.mjlog import (
     tile_from_id,
     tile_key,
 )
+from riichi_lab.mortal_review import load_mortal_review_for_game
 from riichi_lab.profile import compute_style_profile
 from riichi_lab.replay import ReplayAnalyzer
 from riichi_lab.schools import (
@@ -154,6 +155,14 @@ def _require_supported(game: GameLog) -> None:
     reason = game.unsupported_reason
     if reason:
         raise ApiError(reason, 400)
+
+
+def get_mortal_review(game: GameLog):
+    """Load the optional offline sidecar for a game; invalid files fall back."""
+    try:
+        return load_mortal_review_for_game(game.game_id, MORTAL_REVIEW_DIR)
+    except (OSError, ValueError):
+        return None
 
 
 def _parse_path(value: str | None) -> list[str]:
@@ -556,13 +565,30 @@ class Handler(BaseHTTPRequestHandler):
                 frame_index = int(query.get("frame", ["0"])[0])
                 if not 0 <= round_index < len(game.rounds):
                     raise ApiError("Round not found", 404)
+                mortal = query.get("mortal", ["0"])[0] in {"1", "true", "yes"}
+                mortal_review = get_mortal_review(game) if mortal else None
                 payload = ANALYZER.branch_state(
                     game,
                     round_index,
                     frame_index,
                     _parse_path(query.get("path", [""])[0]),
                     _parse_thresholds_param(query.get("thresholds", [""])[0]),
+                    mortal_review=mortal_review,
+                    reference_source="auto" if mortal else "proxy",
                 )
+                active = any(
+                    str(
+                        (option.get("payload", {}).get("evaluation", {}).get("reference") or {}).get(
+                            "model", ""
+                        )
+                    ).startswith("mortal")
+                    for option in payload.get("options", [])
+                )
+                payload["mortal"] = {
+                    "requested": mortal,
+                    "available": mortal_review is not None,
+                    "active": active,
+                }
                 self._send_json(payload)
                 return
             if parsed.path == "/api/events":

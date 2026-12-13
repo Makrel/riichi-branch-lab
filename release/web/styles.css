@@ -365,6 +365,11 @@ input[type="range"] { padding: 0; min-height: 20px; accent-color: var(--accent);
 .regret-mid { color: #f0cf8a; }
 .regret-bad { color: #e39a9a; }
 .reference-best td { background: #1c362722; }
+.reference-status { display: inline-block; margin-top: 3px; color: var(--muted); font-size: 10px; }
+.reference-status.mortal { color: #d6b56e; }
+.reference-status.warn { color: #e0a56b; }
+.reference-badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; background: #4a3a1e; color: #f0cf8a; font-size: 10px; font-weight: 800; border: 1px solid #9b7b3c; }
+.reference-badge.small { width: 15px; height: 15px; font-size: 9px; }
 .rules-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .rules-grid article { padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: #17241d; }
 .rules-grid p { color: #b9c8be; font-size: 12px; line-height: 1.65; margin-bottom: 8px; }

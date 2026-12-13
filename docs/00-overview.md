@@ -43,7 +43,7 @@ release/start.bat  ──> release/.venv\Scripts\python.exe server.py --port 887
 | GET | `/api/games` | список игр (summary) |
 | GET | `/api/game?file=` | summary одной игры |
 | GET | `/api/timeline?file=&round=` | кадры решений раунда |
-| GET | `/api/state?file=&round=&frame=&path=` | состояние стола + опции + результат |
+| GET | `/api/state?file=&round=&frame=&path=&mortal=1` | состояние стола + опции + результат; `mortal=1` подключает offline-sidecar для фактического кадра |
 | GET | `/api/events?file=&round=` | текстовый лог событий |
 | POST | `/api/stats` | Монте-Карло / точный перебор |
 | POST | `/api/download` | скачивание лога с tenhou.net |

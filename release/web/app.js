@@ -11,6 +11,7 @@ const state = {
   data: null,
   activeTab: "stats",
   blackTiles: false,
+  useMortal: false,
   schoolDefs: [],
   metaSchoolDefs: [],
   stateDefs: [],
@@ -431,6 +432,7 @@ async function loadState() {
     frame: String(state.frame),
   });
   if (state.path.length) params.set("path", state.path.join(","));
+  if (state.useMortal) params.set("mortal", "1");
   if (Object.keys(state.thresholdOverrides).length) params.set("thresholds", JSON.stringify(state.thresholdOverrides));
   const payload = await api(`/api/state?${params.toString()}`);
   if (requestId !== stateRequest) return;
@@ -990,6 +992,14 @@ function optionBadges(option) {
     more.title = hidden.map((def) => def.name).join(" · ");
     schoolBox.append(more);
   }
+  const reference = evaluations
+    .map((evaluation) => evaluation.reference)
+    .find((item) => item && /mortal/i.test(String(item.model || "")));
+  if (reference && Number(reference.rank) === 1) {
+    const badge = el("span", "reference-badge", "M");
+    badge.title = `${reference.model}: Q ${formatNumber(reference.ev, 2)}; регрет ${formatNumber(reference.regret, 2)}; ранг ${reference.rank}/${reference.options}`;
+    marks.append(badge);
+  }
   marks.append(stateBox, schoolBox);
   return marks;
 }
@@ -1076,8 +1086,37 @@ function evaluationMoveLabel(option, evaluation) {
 function renderEvaluation(options) {
   const node = $("evaluation-table");
   const title = $("evaluation-title");
-  if (title) title.textContent = `Оценки ходов · ${state.schoolDefs.length} школ`;
   const rows = evaluationRows(options);
+  const referenceModels = new Set(
+    rows
+      .map((row) => row.evaluation.reference?.model)
+      .filter(Boolean)
+      .map(String),
+  );
+  const mortalModel = [...referenceModels].find((model) => /mortal/i.test(model));
+  const mortal = state.data?.mortal || {};
+  const status = $("reference-status");
+  if (status) {
+    status.className = "reference-status";
+    if (!mortal.requested) {
+      status.textContent = "reference: akochan proxy";
+    } else if (!state.data?.is_realized) {
+      status.textContent = "Mortal: только фактический кадр; альтернативная ветка — Phase 3";
+      status.classList.add("warn");
+    } else if (mortalModel) {
+      status.textContent = `reference: ${mortalModel}`;
+      status.classList.add("mortal");
+    } else if (mortal.available) {
+      status.textContent = "Mortal sidecar есть, но Q для этого кадра не найдены — proxy";
+      status.classList.add("warn");
+    } else {
+      status.textContent = "Mortal sidecar не найден — proxy";
+      status.classList.add("warn");
+    }
+  }
+  if (title) {
+    title.textContent = `Оценки ходов · ${state.schoolDefs.length} школ${mortalModel ? ` · ${mortalModel}` : ""}`;
+  }
   node.replaceChildren();
   $("evaluation-count").textContent = rows.length ? `оценок: ${rows.length}` : "";
   if (!rows.length) {
@@ -1559,6 +1598,7 @@ async function runProfile() {
   await withLoading(async () => {
     try {
       const params = new URLSearchParams({ file: state.game.file });
+      if (state.useMortal) params.set("mortal", "1");
       if (Object.keys(state.thresholdOverrides).length) {
         params.set("thresholds", JSON.stringify(state.thresholdOverrides));
       }
@@ -1649,10 +1689,13 @@ function renderProfile(payload) {
     card.append(profileSituations(player.situations));
     node.append(card);
   });
+  const referenceNote = state.useMortal
+    ? "EV-регрет — разница между лучшей и выбранной EV; при наличии sidecar используется Mortal-S42, иначе akochan-прокси. Q Mortal — не вероятность победы."
+    : "EV-регрет — разница между лучшей и выбранной EV по akochan-прокси; 0 означает лучший ход эталона.";
   node.append(el(
     "p",
     "fineprint",
-    "EV-регрет — разница между лучшей и выбранной EV по akochan-прокси; 0 означает лучший ход эталона. Это описательная метрика, не доказательство причинного эффекта. Профиль по одной игре — дымовой тест; для устойчивых выводов нужен архив и ранги игроков.",
+    `${referenceNote} Это описательная метрика, не доказательство причинного эффекта. Профиль по одной игре — дымовой тест; для устойчивых выводов нужен архив и ранги игроков.`,
   ));
 }
 
@@ -1794,6 +1837,10 @@ function bindEvents() {
     state.blackTiles = event.target.checked;
     refreshTileTheme();
   });
+  $("use-mortal").addEventListener("change", (event) => {
+    state.useMortal = event.target.checked;
+    if (state.game) withLoading(() => loadState());
+  });
   $("prev-frame").addEventListener("click", () => navigateFrame(-1));
   $("next-frame").addEventListener("click", () => navigateFrame(1));
   $("frame-slider").addEventListener("change", async (event) => {
@@ -1840,6 +1887,7 @@ function bindEvents() {
 async function init() {
   bindEvents();
   state.blackTiles = $("black-tiles").checked;
+  state.useMortal = $("use-mortal").checked;
   refreshTileTheme();
   updateStatsMethod();
   try {

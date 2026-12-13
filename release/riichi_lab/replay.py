@@ -922,6 +922,9 @@ class ReplayAnalyzer:
         frame_index: int,
         path: list[str],
         thresholds: dict[str, Any] | None = None,
+        *,
+        mortal_review: Any | None = None,
+        reference_source: str = "proxy",
     ) -> dict[str, Any]:
         from .schools import evaluate_options, resolve_thresholds
 
@@ -935,9 +938,21 @@ class ReplayAnalyzer:
         options: list[ActionSpec] = []
         analysis: dict[str, Any] | None = None
         th = resolve_thresholds(thresholds)
+        # A sidecar is valid only for the factual decision coordinates. Once
+        # the user follows an alternative path, the state no longer matches
+        # the sidecar; Phase 3 must evaluate that reconstructed state live.
+        effective_mortal = mortal_review if not path else None
         if engine._phase == GamePhase.PLAYING:
             options = turn_options(engine)
-            analysis = evaluate_options(engine, options, th)
+            analysis = evaluate_options(
+                engine,
+                options,
+                th,
+                mortal_review=effective_mortal,
+                round_index=round_index,
+                event_index=frame.event_index,
+                reference_source=reference_source if effective_mortal else "proxy",
+            )
         payload = state_payload(
             engine,
             game.names,

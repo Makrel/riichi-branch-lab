@@ -174,7 +174,24 @@ tenhou-scraper majsoul raw-download \
 | `tools/mjs_gold_select.py` | офлайн-отбор игроков по экспорту amae: уровень, число появлений, нижний процентиль score/ΔPT; пишет `targets.json` и `todo.txt` UUID |
 | `tools/mjs_gold_download.py` | обёртка над `tenhou-scraper majsoul raw-download`: один аккаунт, пауза, дневной лимит, lock, resume, остановка на 429/CAPTCHA/auth |
 | `tools/mjs_gold_download.bat` | цикл с паузами и безопасными настройками по умолчанию |
-| `tests/test_mjs_gold_tools.py` | тесты валидации аккаунта, todo, состояния и отбора |
+| `tools/amae_corpus_select.py` | офлайн-отбор low/medium игроков по SQLite-индексу amae: число игр, максимальный major, нижний процентиль `grading_score`; пишет `targets.json`, `targets.csv`, `games.txt` |
+| `tests/test_mjs_gold_tools.py`, `tests/test_amae_corpus_select.py` | тесты отбора игроков, todo и SQL-запросов корпуса |
+
+Если уже есть SQLite-индекс `amae_index.py`, игроков можно отобрать без
+чтения tar повторно:
+
+```bash
+python tools/amae_corpus_select.py \
+  --db datasets/amae-koromo/index.sqlite \
+  --out-dir datasets/amae-koromo/corpus \
+  --min-games 100 --bottom-pct 0.2 --bands low,medium
+```
+
+`targets.json` содержит account_id, полосу, число игр и средний
+`grading_score`; `games.txt` — UUID игр этих игроков для передачи загрузчику.
+Классификация использует **максимальный** наблюдённый major: игрок, бывший
+Gold и дошедший до Jade, попадает в medium, а не в low; это осознанно
+консервативно.
 
 Порядок:
 

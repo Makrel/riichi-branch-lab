@@ -56,7 +56,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-На рабочем дереве сейчас **131 тест, 3 пропуска, OK**. В чистом клоне
+На рабочем дереве сейчас **139 тестов, 3 пропуска, OK**. В чистом клоне
 часть интеграционных тестов пропускается: для них нужны локальные логи,
 которых нет в Git.
 
@@ -175,6 +175,8 @@ datasets\mortal-s42-src\.venv\Scripts\python.exe tools\mortal_export.py ^
   --game-dir datasets\amae-koromo\pilot\mjlog ^
   --out-dir datasets\amae-koromo\pilot\sidecars --device cpu --workers 8
 python tools\amae_pilot_report.py --pilot datasets\amae-koromo\pilot
+python tools\mortal_calibrate.py --pilot datasets\amae-koromo\pilot ^
+  --out datasets\amae-koromo\pilot\calibration.json
 ```
 
 ## 16.6. Частые проблемы

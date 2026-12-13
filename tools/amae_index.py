@@ -65,6 +65,7 @@ CREATE INDEX IF NOT EXISTS idx_games_archive ON games(archive);
 CREATE INDEX IF NOT EXISTS idx_players_major ON players(major);
 CREATE INDEX IF NOT EXISTS idx_players_band ON players(band);
 CREATE INDEX IF NOT EXISTS idx_players_account ON players(account_id);
+CREATE INDEX IF NOT EXISTS idx_players_corpus ON players(account_id, grading_score, total_point, major);
 """
 
 

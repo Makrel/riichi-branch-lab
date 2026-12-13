@@ -81,6 +81,23 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(state["hands"]), 4)
         self.assertTrue(any(option["payload"].get("evaluation") for option in state["options"]))
 
+    def test_state_mortal_query_is_optional(self):
+        game = self.games[0]
+        query = urllib.parse.urlencode({
+            "file": game["file"], "round": 0, "frame": 0, "mortal": "1",
+        })
+        with urlopen(self.base_url + "/api/state?" + query, timeout=30) as response:
+            state = json.load(response)
+        self.assertTrue(state["mortal"]["requested"])
+        self.assertIn("available", state["mortal"])
+        if state["mortal"]["active"]:
+            models = {
+                (option.get("payload", {}).get("evaluation") or {})
+                .get("reference", {}).get("model")
+                for option in state["options"]
+            }
+            self.assertIn("mortal-s42", models)
+
     def test_thresholds_and_schools_stats(self):
         with urlopen(self.base_url + "/api/thresholds", timeout=10) as response:
             config = json.load(response)

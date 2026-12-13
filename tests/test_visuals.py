@@ -104,6 +104,17 @@ class VisualTests(unittest.TestCase):
         self.assertNotIn('evaluation.scores.speed', script)
         self.assertNotIn('evaluation.scores.defense', script)
 
+    def test_mortal_reference_toggle_and_badge_are_wired(self):
+        html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+        script = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+        css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
+        self.assertIn('id="use-mortal"', html)
+        self.assertIn('id="reference-status"', html)
+        self.assertIn('params.set("mortal", "1")', script)
+        self.assertIn('"reference-badge"', script)
+        self.assertIn(".reference-badge", css)
+        self.assertIn("только фактический кадр", script)
+
     def test_compliance_section_sits_between_games_and_legend(self):
         html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
         games = html.index('class="panel games-panel"')
