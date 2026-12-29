@@ -16,10 +16,9 @@ pilot pipeline and adds two fixes for the records here:
   entry.
 - `RecordAnGangAddGang.type` is 3 = ankan and 2 = kakan.
 
-The emitted `start_game` sets `aka_flag: false`: the project's pyriichi
-replay compares tiles by rank and cannot remove the correct red-five instance
-during calls. Tile ranks and all other fields remain intact; this is a pilot
-limitation documented in `docs/15-amae-pilot.md`.
+The emitted `start_game` sets `aka_flag: true`; MJS red fives are preserved as
+`5mr`/`5pr`/`5sr` and replay removes the exact physical tile during calls
+(including chi/pon where red and normal fives can coexist).
 
 Build with a Rust toolchain (1.98+), then pass a `.pb` and an output path:
 

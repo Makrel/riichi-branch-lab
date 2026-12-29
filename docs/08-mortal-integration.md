@@ -4,9 +4,11 @@
 > S42 runtime собран и проверен локально (Python 3.12 + Rust GNU + MinGW,
 > без Docker/MSVC). Sidecar-генератор и mapping ходов/риичи/канов/объявлений
 > работают; на 100 играх amae-koromo получено 53 850 решений, выполнена
-> поведенческая калибровка softmax-температуры Q и калибровка Q-полос
-> best/allowed/risky/forbidden (p90/p95 human regret). Остались
-> `exact_threshold` для profile, red-пятёрки и масштаб. Полный отчёт с официальными ссылками:
+> поведенческая калибровка softmax-температуры Q, калибровка Q-полос
+> best/allowed/risky/forbidden (p90/p95 human regret) и отдельный
+> `exact_threshold` для профиля (p75 Q-регрета = 0,1992). Red-пятёрки
+> исправлены в replay/конвертере; остались масштаб на Gold-корпус и полный
+> произвольный путь Phase 3. Полный отчёт с официальными ссылками:
 > `subagent-results/20261210-mortal-integration/01-web-mortal-integration.md`.
 
 ## 8.1. Зачем Mortal проекту
@@ -318,12 +320,14 @@ datasets\mortal-s42-src\.venv\Scripts\python.exe tools\mortal_export.py ^
 0.3715, low 0.5503; подробности и bootstrap — в `docs/15-amae-pilot.md`.
 
 Ограничения: `riichi_tile` и `kan_type` — приближения (S42 выдаёт Q
-декларации/кана без тайловой конкретики); `exact_threshold` пока не
-калиброван, поэтому `exact_share/loss_share` в профиле не трактовать.
-В пилоте red-пятёрки отключены из-за `pyriichi.Tile.__eq__` (см. 15.5),
-поэтому Q-модель видит их как обычные пятёрки.
-Следующие шаги — калибровка Q, исправление red-пятёрок, сравнение с
-akochan-прокси и перенос на Gold-корпус.
+декларации/кана без тайловой конкретики). Для профиля откалиброван
+отдельный `exact_threshold` **0,1992** (p75 Q-регрета на train `sample1000`,
+`tools/mortal_exact_calibrate.py`; holdout exact share 0,7497); это не
+вердиктный `best=0` и не proxy-порог 0,5 EV. Red-пятёрки теперь
+сохраняются в replay и MJS-конвертере (`aka_flag=true`); исторические
+sidecar'ы пилота/sample1000 были экспортированы до этого исправления и
+помечены как red-off в отчётах. Следующие шаги — перенос на Gold-корпус и
+сравнение с proxy на одних решениях.
 
 ## 8.5. План
 
@@ -349,7 +353,9 @@ akochan-прокси и перенос на Gold-корпус.
 - ✅ `sample1000`: 1 000 low/medium игр из 10 архивов, 548 608 решений,
   S42 64 workers 4 403,8 с; компактный SQLite-индекс 118 МБ;
   Q-полосы перекалиброваны на 700/300 split.
-- Остались `exact_threshold` для profile, red-пятёрки и масштаб.
+- ✅ `exact_threshold` для profile откалиброван (`0,1992`, p75 train
+  `sample1000`, holdout exact share 0,7497); red-пятёрки исправлены в
+  replay/конвертере. Остался масштаб на Gold-корпус.
 - ⏳ Производительность: 3.3 с/игра CPU; для 10 тыс. достаточно, для
   1–2 млн нужен batch/GPU/несколько процессов.
 - A/B-порядок: S42 как эталон → `VoidShine/mortal-298k` как кандидат №1 →
@@ -364,8 +370,9 @@ akochan-прокси и перенос на Gold-корпус.
   - sidecar отсутствует/неполный → остаётся `akochan-ev-proxy`, а в
     `reference` появляется `mortal_fallback`; частичные Q доступны в
     `evaluation.mortal`;
-  - `exact_threshold` переносится в reference (для Mortal — из sidecar,
-    иначе `None`; не смешивать с прокси-порогом 0.5).
+  - `exact_threshold` переносится в reference: для Mortal — значение из
+    sidecar, иначе калиброванный default `0,1992`; не смешивать с
+    прокси-порогом 0.5.
 - `compute_style_profile(..., mortal_dir=..., reference_source="auto")`
   загружает `release/mortal-reviews/<game_id>.json` (или `.review.json`).
 - `GET /api/profile?file=...&mortal=1` использует sidecar; без флага
@@ -383,8 +390,17 @@ akochan-прокси и перенос на Gold-корпус.
 - ✅ Q-полосы best/allowed/risky/forbidden откалиброваны на pilot
   (p90/p95 human regret; `release/riichi_lab/mortal_verdicts.py`) и
   показаны отдельной колонкой Mortal в таблице; это не школьный вердикт.
-- Остаётся: `exact_threshold` для profile, сравнение с proxy на одних
-  решениях и масштаб на Gold-корпус.
+- ✅ Red-пятёрки: `Hand.chi/Hand.pon` в replay удаляют точный физический
+  тайл по red-aware ключу; MJS-конвертер снова ставит `aka_flag=true`.
+  `tools/mortal_export.py` также принимает `--game-list` для выборок.
+- ✅ Сравнение Mortal vs proxy оформлено (`tools/mortal_vs_proxy.py`,
+  `docs/15` §15.7.1): на 5 играх пилота 1 757 решений, same_best 0.6972,
+  Spearman 0.5740; модели не взаимозаменяемы. S42 — основной
+  reference/regret-эталон для профилей и H1–H4, proxy — быстрый fallback,
+  альтернативные ветки до Phase 3 и прогоны без GPU-бюджета; шкалы и
+  пороги не смешиваются.
+- Остаётся масштабировать Gold-корпус и расширить сравнение на
+  не-сбросовые решения.
 
 ### Фаза 3 — live/batched UI для восстановленного состояния
 

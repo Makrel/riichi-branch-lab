@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pyriichi.hand import Meld, MeldType
 from pyriichi.rules import GameAction, GamePhase, RuleEngine
 
 from .engine import (
@@ -82,6 +83,54 @@ def _next_relevant(events: list[dict[str, Any]], start: int) -> int | None:
 
 def _find_tile(tiles: list[Any], key: str) -> Any | None:
     return next((tile for tile in tiles if tile_key(tile) == key), None)
+
+
+def _pop_hand_tile(hand: Any, wanted: Any) -> Any:
+    """Remove the exact physical tile, preserving red-five identity.
+
+    pyriichi's Tile.__eq__ intentionally compares only suit/rank, so
+    Hand.chi/Hand.pon can remove a red five instead of a normal five (or vice
+    versa) when both are present. MJS/Tenhou call events carry the exact
+    physical tile ids, so replay removes tiles by their red-aware key.
+    """
+    key = tile_key(wanted)
+    for index, tile in enumerate(hand._tiles):
+        if tile_key(tile) == key:
+            return hand._tiles.pop(index)
+    raise ValueError(f"Tile {key} is missing from caller's hand")
+
+
+def _append_hand_meld(hand: Any, meld: Meld) -> None:
+    hand._melds.append(meld)
+    hand._tile_counts_cache = None
+    hand._tenpai_discards = hand.calculate_tenpai_discards()
+    hand._last_drawn_tile = None
+
+
+def _hand_chi(hand: Any, called_tile: Any, sequence: list[Any], called_from: int) -> None:
+    if not hand.can_chi(called_tile, 0):
+        raise ValueError("cannot_chi_tile")
+    consumed = [_pop_hand_tile(hand, tile) for tile in sequence]
+    meld = Meld(
+        MeldType.CHI_MELD,
+        consumed + [called_tile],
+        called_tile=called_tile,
+        called_from=called_from,
+    )
+    _append_hand_meld(hand, meld)
+
+
+def _hand_pon(hand: Any, called_tile: Any, consumed: list[Any], called_from: int) -> None:
+    if not hand.can_pon(called_tile):
+        raise ValueError("cannot_pon_tile")
+    tiles = [_pop_hand_tile(hand, tile) for tile in consumed]
+    meld = Meld(
+        MeldType.PON_MELD,
+        tiles + [called_tile],
+        called_tile=called_tile,
+        called_from=called_from,
+    )
+    _append_hand_meld(hand, meld)
 
 
 def _take_tile(pool: list[Any], expected_id: int) -> Any:
@@ -196,10 +245,10 @@ def _record_call(engine: RuleEngine, data: dict[str, Any]) -> bool:
         engine._has_called_discard[engine._last_discarded_player] = True
 
     if call_type == "Chi":
-        hand.chi(called_tile, mentsu[1:], called_from=callee)
+        _hand_chi(hand, called_tile, mentsu[1:], callee)
         engine._interrupt_ippatsu(GameAction.CHI, acting_player=caller)
     elif call_type == "Pon":
-        hand.pon(called_tile, called_from=callee)
+        _hand_pon(hand, called_tile, mentsu[1:], callee)
         engine._interrupt_ippatsu(GameAction.PON, acting_player=caller)
         engine._update_pao_responsibility(caller, callee, hand.melds[-1])
     elif call_type == "AnKan":

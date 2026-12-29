@@ -51,6 +51,28 @@ def fields(data: bytes):
 
 
 class AmaeRecordDataConvertTests(unittest.TestCase):
+    def test_synthetic_pb_sorts_accounts_by_seat(self):
+        payload = {
+            "uuid": "260601-test",
+            "start_time": 1780328001,
+            "accounts": [
+                {"account_id": 30, "seat": 3, "nickname": "d"},
+                {"account_id": 10, "seat": 1, "nickname": "b"},
+                {"account_id": 0, "seat": 0, "nickname": "a"},
+                {"account_id": 20, "seat": 2, "nickname": "c"},
+            ],
+        }
+        raw = synthetic_pb(payload, b"")
+        head = dict(fields(dict(fields(raw))[3]))
+        names = []
+        for number, value in fields(raw):
+            if number == 3:
+                header = dict(fields(value))
+                for header_number, header_value in fields(value):
+                    if header_number == 11:
+                        names.append(dict(fields(header_value))[3])
+        self.assertEqual(names, [b"a", b"b", b"c", b"d"])
+
     def test_synthetic_pb_preserves_wrapper_and_header(self):
         record = b"\x0a\x15.lq.GameDetailRecords\x12\x00"
         payload = {

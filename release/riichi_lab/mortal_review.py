@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .mortal_verdicts import payload as verdict_payload
+from .mortal_verdicts import PROFILE_EXACT_THRESHOLD, payload as verdict_payload
 
 SCHEMA_VERSION = 1
 
@@ -103,6 +103,11 @@ class MortalReview:
         score = decision.options[option_id]
         best_id, best = decision.best()
         regret = max(0.0, best.q - score.q)
+        exact_threshold = (
+            self.exact_threshold
+            if self.exact_threshold is not None
+            else PROFILE_EXACT_THRESHOLD
+        )
         result = {
             "model": self.model,
             "ev": round(score.q, 4),
@@ -113,7 +118,7 @@ class MortalReview:
             "best_option": best_id,
             "policy": score.policy,
             "source": "mortal-sidecar",
-            "exact_threshold": self.exact_threshold,
+            "exact_threshold": exact_threshold,
         }
         result.update(verdict_payload(regret))
         return result

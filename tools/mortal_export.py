@@ -339,6 +339,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--runtime", default="datasets/mortal-s42-src")
     parser.add_argument("--game", action="append", help="mjlog path; repeatable")
     parser.add_argument("--game-dir", default="", help="directory of *.mjlog files")
+    parser.add_argument("--game-list", default="", help="text file with one mjlog path per line")
     parser.add_argument("--out-dir", default="release/mortal-reviews")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--workers", type=int, default=8,
@@ -369,6 +370,11 @@ def main(argv: list[str] | None = None) -> int:
     game_args = list(args.game or [])
     if args.game_dir:
         game_args.extend(str(path) for path in sorted(Path(args.game_dir).glob("*.mjlog")))
+    if args.game_list:
+        for line in Path(args.game_list).read_text(encoding="utf-8").splitlines():
+            value = line.strip()
+            if value and not value.startswith("#"):
+                game_args.append(value)
     if args.limit is not None:
         game_args = game_args[:max(0, args.limit)]
     if not game_args:

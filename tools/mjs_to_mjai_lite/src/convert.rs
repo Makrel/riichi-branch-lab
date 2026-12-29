@@ -17,10 +17,9 @@ pub fn events_to_mjai(
         mjai_events.push(json!({
             "type": "start_game",
             "names": player_names,
-            // The project's pyriichi replay compares tiles by rank and cannot
-            // remove the correct red-five instance during calls. Red identity
-            // is disabled for the pilot; tile ranks and all other data remain.
-            "aka_flag": false,
+            // MJS red fives are real 5mr/5pr/5sr tiles; replay preserves their
+            // physical identity when applying calls and discards.
+            "aka_flag": true,
         }));
 
         // Track state for reach_accepted (only on reacher's next DealTile).

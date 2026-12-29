@@ -117,8 +117,9 @@ H1–H4 (качество игрока в целом) это существен�
    (`docs/15` §15.7). B2 UI-reference для фактического кадра внедрён:
    `/api/state?mortal=1`, переключатель «Mortal S42», reference-статус,
    бейдж `M`, колонка EV-регрет и колонка Mortal с полосами
-   best/allowed/risky/forbidden (p90/p95 human regret). Остались
-   `exact_threshold` для profile, сравнение с proxy и перенос на
+   best/allowed/risky/forbidden (p90/p95 human regret). `exact_threshold`
+   для профиля откалиброван (`0,1992`), red-пятёрки исправлены в
+   replay/конвертере, сравнение с proxy оформляется; остался перенос на
    Gold-корпус (см. [08-mortal-integration.md](08-mortal-integration.md)).
 3. **C. Данные и идентичность.** Выбрать XML-подвыборку с `dan/rate` или
    построить псевдо-ID/рейтинг по MJAI. Без этого H1/H3/H4 не проверить.

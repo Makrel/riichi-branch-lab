@@ -55,7 +55,11 @@ def synthetic_pb(metadata: dict[str, Any], record_data: bytes) -> bytes:
     start_time = metadata.get("start_time")
     if isinstance(start_time, int):
         head += field(2, start_time)
-    for account in metadata.get("accounts") or []:
+    accounts = sorted(
+        metadata.get("accounts") or [],
+        key=lambda account: int(account.get("seat") or 0),
+    )
+    for account in accounts:
         account_message = (
             field(1, int(account.get("account_id") or 0))
             + field(2, int(account.get("seat") or 0))
@@ -92,6 +96,13 @@ def convert_one(
         for line in mjai_path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    # The compiled MJS converter historically set aka_flag=false while replay
+    # did not preserve red-five identity on calls. Replay now removes exact
+    # physical tiles, so keep the real MJS red-five flag (tiles already carry
+    # 5mr/5pr/5sr in the emitted events).
+    for event in events:
+        if event.get("type") == "start_game":
+            event["aka_flag"] = True
     xml = build_xml(events, uuid)
     mjlog_dir.mkdir(parents=True, exist_ok=True)
     mjlog_path.write_bytes(gzip.compress(xml.encode("utf-8"), compresslevel=1, mtime=0))
