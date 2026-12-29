@@ -129,6 +129,54 @@ python tools/amae_corpus_select.py \
 среднее число игр 100+ и 100 000 UUID в `games.txt` при `--max-games
 100000`; это локальный артефакт, не публикуется.
 
+### 15.4.1. Выборка 1 000 игр и компактный индекс
+
+Для масштабирования Q-калибровки добавлен
+`tools/amae_sample_extract.py`: он выбирает low/medium игры из 10
+равномерно распределённых архивов (500 + 500), извлекает только нужные
+`.json`/`.recordData` и пишет pilot-совместимый манифест.
+
+```bash
+datasets/mortal-s42-src/.venv/Scripts/python.exe tools/amae_sample_extract.py \
+  --db datasets/amae-koromo/index.sqlite \
+  --targets datasets/amae-koromo/corpus/targets.json \
+  --out-dir datasets/amae-koromo/sample1000 --games 1000 --archives 10
+python tools/amae_recorddata_convert.py --pilot datasets/amae-koromo/sample1000 --force
+```
+
+Проверенный прогон: **1 000 игр** (500 low + 500 medium, 10 архивов),
+2 000 исходных файлов; конвертация `recordData → mjlog` — **1 мин 40 с**,
+1000/1000 успешно. S42-sidecar для выборки запускается с 64 воркерами (в 1,8–2 раза
+быстрее ранее использовавшихся 24 воркеров). Фактический прогон:
+**548 608 решений, 4 403,8 с (73,4 мин)**, 1000/1000 игр.
+
+```bash
+datasets/mortal-s42-src/.venv/Scripts/python.exe tools/mortal_export.py \
+  --runtime datasets/mortal-s42-src \
+  --game-dir datasets/amae-koromo/sample1000/mjlog \
+  --out-dir datasets/amae-koromo/sample1000/sidecars \
+  --device cuda --workers 64 --batch-size 128 --skip-existing
+```
+
+`--skip-existing` позволяет продолжить прерванный прогон. Прогресс —
+`sample1000/sidecars.log`.
+
+Для S42-экспорта добавлены `--limit` и `--skip-existing` (resume после
+остановки). `tools/mortal_sidecar_index.py` строит компактный SQLite-индекс:
+метаданные игры + одна строка на решение (`chosen`, `best`, `regret`,
+`rank`, `verdict`); полные Q остаются в JSON. Это позволяет анализировать
+корпус SQL-запросами без загрузки всех sidecar’ов.
+
+```bash
+release/.venv/Scripts/python.exe tools/mortal_sidecar_index.py \
+  --sidecar-dir datasets/amae-koromo/sample1000/sidecars \
+  --out datasets/amae-koromo/sample1000/sidecars.sqlite
+```
+
+Индекс выборки: **118 МБ**, 1 000 игр, **548 608 решений**; полные JSON
+sidecar’ов остаются в `sample1000/sidecars/`. Резервный partial-индекс для
+проверки инструмента — `sidecars_partial.sqlite` (можно удалить).
+
 ## 15.5. Конвертация `recordData` в mjlog
 
 `recordData` — это protobuf-обёртка `.lq.GameDetailRecords` (version `210715`,
@@ -251,6 +299,59 @@ Mortal всё ещё нужен отдельный согласованный п
 Подробный JSON с фолдами и разрезами по типам решений — `calibration.json`
 (локальный артефакт, в Git не входит).
 
+### 15.7.1. Mortal против akochan-прокси
+
+Для проверки reference-слоя добавлен `tools/mortal_vs_proxy.py`: на тех же
+фактических решениях он сравнивает лучший вариант, ранги и Spearman-корреляцию
+значений (сырые шкалы EV/Q не сравниваются).
+
+```bash
+release/.venv/Scripts/python.exe tools/mortal_vs_proxy.py \
+  --pilot datasets/amae-koromo/pilot --limit 2 \
+  --out datasets/amae-koromo/pilot/proxy_vs_mortal_2.json
+```
+
+Смоук на двух играх (580 решений): **same_best = 0.7172**, средний
+Spearman = **0.5828**. Mortal-лучший вариант в среднем на ранге **1.81**
+в proxy-ранжировании, proxy-лучший — на ранге **2.10** в Mortal. По
+полосам: high same_best 0.7000 / Spearman 0.5735; medium 0.7303 / 0.5899.
+Это ожидаемо разные модели, а не доказательство превосходства одной из них;
+для UI важно всегда показывать `model` и не смешивать Q с EV-прокси.
+Следующий шаг — расширить сравнение и определить `exact_threshold`.
+
+### 15.7.2. Q → вердикт: калиброванные полосы
+
+Добавлен `tools/mortal_verdict_calibrate.py`. Правило сознательно
+**распределительное**, а не «вероятность победы»:
+
+- `best` — regret = 0 (выбран Q-максимум);
+- `allowed` — regret ≤ p90 человеческих выборов;
+- `risky` — p90 < regret ≤ p95;
+- `forbidden` — regret > p95.
+
+Пороги обучались на 700 играх (99 633 решения) low/medium-выборки
+`sample1000` и проверены на 300 играх (44 640 решений):
+
+| Полоса | Порог regret | Доля (holdout) | Win rate | Deal-in rate |
+|---|---:|---:|---:|---:|
+| best | 0 | 71,99 % | 20,76 % | 15,42 % |
+| allowed | ≤ 1,6934 | 18,13 % | 15,53 % | 17,07 % |
+| risky | ≤ 2,7500 | 4,95 % | 15,83 % | 17,28 % |
+| forbidden | > 2,7500 | 4,92 % | 14,89 % | 19,03 % |
+
+Это описательная проверка: решения внутри раздачи коррелируют, а исход
+раздачи не равен качеству отдельного хода. Но направление полезное:
+`forbidden` имеет повышенную долю набросов. Пороги встроены в
+`release/riichi_lab/mortal_verdicts.py` и показываются в таблице
+«Критерии…» отдельной колонкой **Mortal**; это не школьный вердикт и не
+29-я школа.
+
+```bash
+release/.venv/Scripts/python.exe tools/mortal_verdict_calibrate.py \
+  --pilot datasets/amae-koromo/sample1000 \
+  --out datasets/amae-koromo/sample1000/verdict_calibration.json
+```
+
 ## 15.8. Ограничения и следующий шаг
 
 - `level.score` не сравнивается между рангами; полосы — rank-tier, а не
@@ -266,6 +367,8 @@ Mortal всё ещё нужен отдельный согласованный п
 - B2 UI-reference выполнен: `/api/state?mortal=1`, переключатель Mortal S42,
   reference-статус и бейдж `M` для фактического кадра; альтернативные ветки
   намеренно остаются на proxy до Phase 3.
-- Следующие шаги: сравнить Mortal-sidecar с akochan-прокси на одних и тех
-  же решениях, определить `exact_threshold`/UI-вердикты, исправить
-  red-пятёрки в replay и масштабировать отбор через SQLite-индекс.
+- Следующие шаги: расширить сравнение Mortal/proxy, определить
+  `exact_threshold`/UI-вердикты, исправить red-пятёрки в replay и
+  масштабировать отбор через SQLite-индекс. Live-ветки текущего хода уже
+  работают через `/api/mortal/branches`; полный произвольный путь —
+  отдельная доработка worker.

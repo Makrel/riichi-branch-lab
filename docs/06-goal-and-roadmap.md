@@ -116,9 +116,10 @@ H1–H4 (качество игрока в целом) это существен�
    и поведенческая калибровка softmax-температуры выполнены
    (`docs/15` §15.7). B2 UI-reference для фактического кадра внедрён:
    `/api/state?mortal=1`, переключатель «Mortal S42», reference-статус,
-   бейдж `M` и колонка EV-регрет. Остались `exact_threshold`/UI-вердикты,
-   сравнение с proxy и перенос на Gold-корпус (см.
-   [08-mortal-integration.md](08-mortal-integration.md)).
+   бейдж `M`, колонка EV-регрет и колонка Mortal с полосами
+   best/allowed/risky/forbidden (p90/p95 human regret). Остались
+   `exact_threshold` для profile, сравнение с proxy и перенос на
+   Gold-корпус (см. [08-mortal-integration.md](08-mortal-integration.md)).
 3. **C. Данные и идентичность.** Выбрать XML-подвыборку с `dan/rate` или
    построить псевдо-ID/рейтинг по MJAI. Без этого H1/H3/H4 не проверить.
 4. **D. Четырёхигровой симулятор.** После B/C: эмпирические политики по

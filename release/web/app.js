@@ -12,6 +12,12 @@ const state = {
   activeTab: "stats",
   blackTiles: false,
   useMortal: false,
+  useMortalLive: false,
+  mortalBranches: null,
+  mortalLiveError: "",
+  mortalLiveLoading: false,
+  mortalLiveKey: "",
+  mortalLiveRequest: 0,
   schoolDefs: [],
   metaSchoolDefs: [],
   stateDefs: [],
@@ -465,6 +471,7 @@ function renderState() {
   renderPath();
   renderResult();
   renderTimeline();
+  maybeLoadMortalLive();
   if (state.activeTab === "log") renderLogEvents();
 }
 
@@ -1000,6 +1007,13 @@ function optionBadges(option) {
     badge.title = `${reference.model}: Q ${formatNumber(reference.ev, 2)}; регрет ${formatNumber(reference.regret, 2)}; ранг ${reference.rank}/${reference.options}`;
     marks.append(badge);
   }
+  const liveBranch = (state.mortalBranches?.branches || [])
+    .find((branch) => branch.option === option.id);
+  if (liveBranch && !liveBranch.skipped) {
+    const badge = el("span", "live-badge", "L");
+    badge.title = `Mortal live: ${liveBranchBest(liveBranch) || "Q получен"}`;
+    marks.append(badge);
+  }
   marks.append(stateBox, schoolBox);
   return marks;
 }
@@ -1138,6 +1152,7 @@ function renderEvaluation(options) {
     { label: "Угроза", cls: "col-threat" },
     { label: "Место+очки", cls: "place-head" },
     { label: "EV\nрегрет", cls: "header-wrap col-regret" },
+    { label: "Mortal", cls: "header-wrap col-mortal" },
   ];
   for (const header of baseHeaders) {
     headRow.append(el("th", header.cls, header.label));
@@ -1206,6 +1221,18 @@ function renderEvaluation(options) {
       if (Number(reference.rank) === 1) row.classList.add("reference-best");
     }
     row.append(regretCell);
+    const mortalVerdict = reference?.verdict;
+    const mortalCell = el(
+      "td",
+      `mortal-verdict-cell${mortalVerdict ? ` verdict-${mortalVerdict}` : ""}`,
+      mortalVerdict ? (VERDICT_GLYPH[mortalVerdict] || "—") : "—",
+    );
+    if (mortalVerdict) {
+      mortalCell.title = `Mortal: ${mortalVerdict}; regret ${formatNumber(reference.regret, 2)} (порог allowed ${formatNumber(reference.thresholds?.allowed, 2)}, risky ${formatNumber(reference.thresholds?.risky, 2)})`;
+    } else {
+      mortalCell.title = "Mortal reference недоступен для этого решения";
+    }
+    row.append(mortalCell);
     for (const def of state.schoolDefs) {
       const verdict = evaluation.schools?.[def.id];
       if (!verdict) {
@@ -1221,6 +1248,135 @@ function renderEvaluation(options) {
   });
   table.append(body);
   node.append(table);
+}
+
+function liveOptionLabel(optionId) {
+  const parts = String(optionId || "").split(":");
+  if (parts[0] === "turn" && parts.length >= 3) {
+    const actor = Number(parts[1]);
+    return `P${Number.isFinite(actor) ? actor + 1 : "?"} · ${parts[2]}${parts[3] ? ` ${parts[3]}` : ""}`;
+  }
+  if (parts[0] === "call") {
+    const rawActor = Number(parts[2]);
+    const actor = Number.isInteger(rawActor) ? `P${rawActor + 1} · ` : "";
+    return `${actor}${parts[1] || "call"}${parts[3] ? ` ${parts[3]}` : ""}`;
+  }
+  return String(optionId || "—");
+}
+
+function liveBranchBest(branch) {
+  const answers = [];
+  for (const [actor, options] of Object.entries(branch.options || {})) {
+    const entries = Object.entries(options || {}).filter(([, item]) => item && Number.isFinite(Number(item.q)));
+    if (!entries.length) continue;
+    entries.sort((a, b) => Number(b[1].q) - Number(a[1].q));
+    const [id, item] = entries[0];
+    answers.push(`P${Number(actor) + 1}: ${liveOptionLabel(id)} · Q ${formatNumber(item.q, 2)}`);
+  }
+  return answers.join("; ");
+}
+
+function clearMortalLive() {
+  state.mortalBranches = null;
+  state.mortalLiveError = "";
+  state.mortalLiveLoading = false;
+  state.mortalLiveKey = "";
+  state.mortalLiveRequest += 1;
+  renderMortalLive();
+}
+
+function maybeLoadMortalLive() {
+  if (!state.useMortalLive) {
+    clearMortalLive();
+    return;
+  }
+  const data = state.data;
+  if (!data) {
+    clearMortalLive();
+    return;
+  }
+  if (data.is_realized !== true || data.frame_kind !== "turn") {
+    state.mortalBranches = null;
+    state.mortalLiveError = "Mortal live доступен только для фактического кадра текущего хода";
+    state.mortalLiveLoading = false;
+    state.mortalLiveRequest += 1;
+    renderMortalLive();
+    return;
+  }
+  const key = `${state.game?.file || ""}:${state.round}:${state.frame}`;
+  if (state.mortalLiveKey === key && (state.mortalLiveLoading || state.mortalBranches || state.mortalLiveError)) return;
+  state.mortalLiveKey = key;
+  state.mortalBranches = null;
+  state.mortalLiveError = "";
+  state.mortalLiveLoading = true;
+  state.mortalLiveRequest += 1;
+  renderMortalLive();
+  loadMortalLive(key, state.mortalLiveRequest);
+}
+
+async function loadMortalLive(key, requestId) {
+  if (!state.game) return;
+  try {
+    const params = new URLSearchParams({
+      file: state.game.file,
+      round: String(state.round),
+      frame: String(state.frame),
+    });
+    const payload = await api(`/api/mortal/branches?${params.toString()}`);
+    if (requestId !== state.mortalLiveRequest || key !== state.mortalLiveKey) return;
+    state.mortalBranches = payload;
+    state.mortalLiveLoading = false;
+    renderMortalLive();
+    renderOptions();
+  } catch (error) {
+    if (requestId !== state.mortalLiveRequest || key !== state.mortalLiveKey) return;
+    state.mortalBranches = null;
+    state.mortalLiveLoading = false;
+    state.mortalLiveError = error.message;
+    renderMortalLive();
+  }
+}
+
+function renderMortalLive() {
+  const panel = $("mortal-live-panel");
+  if (!panel) return;
+  const status = $("mortal-live-status");
+  const body = $("mortal-live-body");
+  panel.hidden = !state.useMortalLive;
+  if (!state.useMortalLive) return;
+  body.replaceChildren();
+  if (state.mortalLiveLoading) {
+    status.textContent = "считаю 14 веток…";
+    body.append(el("div", "empty-state", "Mortal live: батч веток выполняется в фоновом worker."));
+    return;
+  }
+  if (state.mortalLiveError) {
+    status.textContent = "недоступно";
+    body.append(el("div", "empty-state", state.mortalLiveError));
+    return;
+  }
+  const branches = state.mortalBranches?.branches || [];
+  if (!branches.length) {
+    status.textContent = state.mortalBranches?.skipped || "нет веток";
+    return;
+  }
+  status.textContent = `${branches.length} веток · ${state.mortalBranches.model || "Mortal"}`;
+  const currentOptions = new Map((state.data?.options || []).map((option) => [option.id, option]));
+  for (const branch of branches) {
+    const row = el("div", "mortal-live-row");
+    const move = currentOptions.get(branch.option)?.label || liveOptionLabel(branch.option);
+    row.append(el("div", "mortal-live-move", branch.option ? move : "—"));
+    const answer = el("div", "mortal-live-answer");
+    if (branch.skipped) {
+      answer.append(el("span", "muted", branch.skipped));
+    } else {
+      const best = liveBranchBest(branch);
+      answer.append(el("span", "", best || "Q не получен"));
+      if (branch.call_window) answer.append(el("small", "muted", " · call window"));
+    }
+    row.append(answer);
+    body.append(row);
+  }
 }
 
 async function chooseOption(option) {
@@ -1841,6 +1997,11 @@ function bindEvents() {
     state.useMortal = event.target.checked;
     if (state.game) withLoading(() => loadState());
   });
+  $("use-mortal-live").addEventListener("change", (event) => {
+    state.useMortalLive = event.target.checked;
+    state.mortalLiveKey = "";
+    if (state.game) withLoading(() => loadState());
+  });
   $("prev-frame").addEventListener("click", () => navigateFrame(-1));
   $("next-frame").addEventListener("click", () => navigateFrame(1));
   $("frame-slider").addEventListener("change", async (event) => {
@@ -1888,6 +2049,7 @@ async function init() {
   bindEvents();
   state.blackTiles = $("black-tiles").checked;
   state.useMortal = $("use-mortal").checked;
+  state.useMortalLive = $("use-mortal-live").checked;
   refreshTileTheme();
   updateStatsMethod();
   try {

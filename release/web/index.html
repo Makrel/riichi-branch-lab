@@ -100,9 +100,13 @@
             <input id="black-tiles" type="checkbox">
             Чёрные тайлы
           </label>
-          <label class="check-label" title="Использовать offline sidecar Mortal-S42 для фактического кадра; альтернативные ветки — Phase 3">
+          <label class="check-label" title="Использовать offline sidecar Mortal-S42 для фактического кадра">
             <input id="use-mortal" type="checkbox">
             Mortal S42
+          </label>
+          <label class="check-label" title="Живой S42: Q следующего игрока для каждого сброса текущего хода (persistent worker)">
+            <input id="use-mortal-live" type="checkbox">
+            Mortal live
           </label>
         </div>
         <div id="round-tabs" class="round-tabs"></div>
@@ -216,6 +220,13 @@
           </div>
         </div>
         <div id="evaluation-table" class="evaluation-table"></div>
+        <div id="mortal-live-panel" class="mortal-live-panel" hidden>
+          <div class="mortal-live-head">
+            <strong>Mortal live · ответ следующего игрока</strong>
+            <span id="mortal-live-status" class="muted"></span>
+          </div>
+          <div id="mortal-live-body" class="mortal-live-body"></div>
+        </div>
         <p class="fineprint">Критерии взяты из исследования: шантен/живое укэирэ, гарантированная цена и потенциал, форма в худшем развитии, ранг безопасности, запас анпай, угроза и место. Вердикты школ — сравнительная эвристика с настраиваемыми порогами, а не точный EV конкретного игрока. Наведите курсор на вердикт, чтобы увидеть режим и причину.</p>
       </section>
 

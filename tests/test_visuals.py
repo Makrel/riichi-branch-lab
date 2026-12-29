@@ -114,6 +114,14 @@ class VisualTests(unittest.TestCase):
         self.assertIn('"reference-badge"', script)
         self.assertIn(".reference-badge", css)
         self.assertIn("только фактический кадр", script)
+        self.assertIn('id="use-mortal-live"', html)
+        self.assertIn('id="mortal-live-panel"', html)
+        self.assertIn("/api/mortal/branches", script)
+        self.assertIn('"live-badge"', script)
+        self.assertIn(".mortal-live-panel", css)
+        self.assertIn("col-mortal", script)
+        self.assertIn("mortal-verdict-cell", script)
+        self.assertIn(".mortal-verdict-cell", css)
 
     def test_compliance_section_sits_between_games_and_legend(self):
         html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")

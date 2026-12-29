@@ -39,6 +39,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .mortal_verdicts import payload as verdict_payload
+
 SCHEMA_VERSION = 1
 
 
@@ -100,11 +102,12 @@ class MortalReview:
             return None
         score = decision.options[option_id]
         best_id, best = decision.best()
-        return {
+        regret = max(0.0, best.q - score.q)
+        result = {
             "model": self.model,
             "ev": round(score.q, 4),
             "best_ev": round(best.q, 4),
-            "regret": round(max(0.0, best.q - score.q), 4),
+            "regret": round(regret, 4),
             "rank": decision.rank(option_id),
             "options": len(decision.options),
             "best_option": best_id,
@@ -112,6 +115,8 @@ class MortalReview:
             "source": "mortal-sidecar",
             "exact_threshold": self.exact_threshold,
         }
+        result.update(verdict_payload(regret))
+        return result
 
 
 def _number(value: Any, label: str) -> float:

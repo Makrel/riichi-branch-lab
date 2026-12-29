@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -67,6 +68,17 @@ PROFILE_LOCKS: dict[str, threading.Lock] = {}
 PROFILE_LOCK = threading.RLock()
 PROFILE_VERSION = "style-v1"
 MORTAL_REVIEW_DIR = Path(os.environ.get("RIICHI_MORTAL_REVIEWS", ROOT / "mortal-reviews"))
+MORTAL_LIVE_PYTHON = Path(os.environ.get(
+    "RIICHI_MORTAL_PYTHON",
+    ROOT.parent / "datasets" / "mortal-s42-src" / ".venv" / "Scripts" / "python.exe",
+))
+MORTAL_LIVE_WORKER = Path(os.environ.get(
+    "RIICHI_MORTAL_WORKER",
+    ROOT.parent / "tools" / "mortal_branch_worker.py",
+))
+MORTAL_LIVE_DEVICE = os.environ.get("RIICHI_MORTAL_DEVICE", "cuda")
+MORTAL_LIVE_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+MORTAL_LIVE_LOCK = threading.RLock()
 IMPORT_BODY_LIMIT = 8 * 1024 * 1024
 
 
@@ -163,6 +175,99 @@ def get_mortal_review(game: GameLog):
         return load_mortal_review_for_game(game.game_id, MORTAL_REVIEW_DIR)
     except (OSError, ValueError):
         return None
+
+
+class MortalLiveClient:
+    """One persistent S42 worker; the web server itself stays on Python 3.15."""
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen[str] | None = None
+
+    def _start(self) -> subprocess.Popen[str]:
+        if self.process is not None and self.process.poll() is None:
+            return self.process
+        if not MORTAL_LIVE_PYTHON.is_file() or not MORTAL_LIVE_WORKER.is_file():
+            raise ApiError("Mortal live runtime is not installed", 503)
+        self.process = subprocess.Popen(
+            [
+                str(MORTAL_LIVE_PYTHON),
+                str(MORTAL_LIVE_WORKER),
+                "--serve",
+                "--runtime", str(ROOT.parent / "datasets" / "mortal-s42-src"),
+                "--device", MORTAL_LIVE_DEVICE,
+                "--workers", "14",
+                "--batch-size", "64",
+            ],
+            cwd=str(ROOT.parent),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        return self.process
+
+    def evaluate(self, game: GameLog, round_index: int, frame_index: int) -> dict[str, Any]:
+        with MORTAL_LIVE_LOCK:
+            key = (str(game.path.resolve()), game.path.stat().st_mtime_ns, round_index, frame_index)
+            cached = MORTAL_LIVE_CACHE.get(key)
+            if cached is not None:
+                MORTAL_LIVE_CACHE.move_to_end(key)
+                return cached
+            process = self._start()
+            if process.stdin is None or process.stdout is None:
+                raise ApiError("Mortal live worker has no pipes", 503)
+            request = {
+                "game": str(game.path.resolve()),
+                "round": round_index,
+                "frame": frame_index,
+                "workers": 14,
+                "batch_size": 64,
+            }
+            try:
+                process.stdin.write(json.dumps(request) + "\n")
+                process.stdin.flush()
+                line = process.stdout.readline()
+            except (BrokenPipeError, OSError) as exc:
+                raise ApiError("Mortal live worker stopped", 503) from exc
+            if not line:
+                raise ApiError("Mortal live worker returned no response", 503)
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ApiError("Mortal live worker returned invalid JSON", 503) from exc
+            if payload.get("error"):
+                raise ApiError(str(payload["error"]), 503)
+            MORTAL_LIVE_CACHE[key] = payload
+            while len(MORTAL_LIVE_CACHE) > 64:
+                MORTAL_LIVE_CACHE.popitem(last=False)
+            return payload
+
+    def close(self) -> None:
+        with MORTAL_LIVE_LOCK:
+            process = self.process
+            self.process = None
+            if process is None:
+                return
+            try:
+                process.terminate()
+                process.wait(timeout=3)
+            except Exception:
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+
+
+MORTAL_LIVE = MortalLiveClient()
+
+
+def get_live_branches(game: GameLog, round_index: int, frame_index: int) -> dict[str, Any]:
+    if not 0 <= round_index < len(game.rounds):
+        raise ApiError("Round not found", 404)
+    payload = MORTAL_LIVE.evaluate(game, round_index, frame_index)
+    payload["requested"] = True
+    return payload
 
 
 def _parse_path(value: str | None) -> list[str]:
@@ -591,6 +696,14 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 self._send_json(payload)
                 return
+            if parsed.path == "/api/mortal/branches":
+                query = urllib.parse.parse_qs(parsed.query)
+                game = get_game(query.get("file", [""])[0])
+                _require_supported(game)
+                round_index = int(query.get("round", ["0"])[0])
+                frame_index = int(query.get("frame", ["0"])[0])
+                self._send_json(get_live_branches(game, round_index, frame_index))
+                return
             if parsed.path == "/api/events":
                 query = urllib.parse.parse_qs(parsed.query)
                 game = get_game(query.get("file", [""])[0])
@@ -776,6 +889,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        MORTAL_LIVE.close()
         server.server_close()
 
 

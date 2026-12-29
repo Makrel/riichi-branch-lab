@@ -175,6 +175,7 @@ tenhou-scraper majsoul raw-download \
 | `tools/mjs_gold_download.py` | обёртка над `tenhou-scraper majsoul raw-download`: один аккаунт, пауза, дневной лимит, lock, resume, остановка на 429/CAPTCHA/auth |
 | `tools/mjs_gold_download.bat` | цикл с паузами и безопасными настройками по умолчанию |
 | `tools/amae_corpus_select.py` | офлайн-отбор low/medium игроков по SQLite-индексу amae: число игр, максимальный major, нижний процентиль `grading_score`; пишет `targets.json`, `targets.csv`, `games.txt` |
+| `tools/amae_sample_extract.py` | извлекает стратифицированную low/medium выборку из 10 архивов в pilot-совместимый каталог, не распаковывая весь tar |
 | `tests/test_mjs_gold_tools.py`, `tests/test_amae_corpus_select.py` | тесты отбора игроков, todo и SQL-запросов корпуса |
 
 Если уже есть SQLite-индекс `amae_index.py`, игроков можно отобрать без

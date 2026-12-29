@@ -44,6 +44,7 @@ release/start.bat  ──> release/.venv\Scripts\python.exe server.py --port 887
 | GET | `/api/game?file=` | summary одной игры |
 | GET | `/api/timeline?file=&round=` | кадры решений раунда |
 | GET | `/api/state?file=&round=&frame=&path=&mortal=1` | состояние стола + опции + результат; `mortal=1` подключает offline-sidecar для фактического кадра |
+| GET | `/api/mortal/branches?file=&round=&frame=` | live S42: Q следующего игрока для сбросов текущего хода |
 | GET | `/api/events?file=&round=` | текстовый лог событий |
 | POST | `/api/stats` | Монте-Карло / точный перебор |
 | POST | `/api/download` | скачивание лога с tenhou.net |

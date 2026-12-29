@@ -344,6 +344,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers", type=int, default=8,
                         help="concurrent games; Q calls are coalesced by BatchEngine")
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--limit", type=int, default=None,
+                        help="process only the first N selected games")
+    parser.add_argument("--skip-existing", action="store_true",
+                        help="keep and skip an already written <game_id>.json sidecar")
     return parser
 
 
@@ -365,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     game_args = list(args.game or [])
     if args.game_dir:
         game_args.extend(str(path) for path in sorted(Path(args.game_dir).glob("*.mjlog")))
+    if args.limit is not None:
+        game_args = game_args[:max(0, args.limit)]
     if not game_args:
         print("error: no games; use --game or --game-dir", file=sys.stderr)
         return 1
@@ -372,6 +378,10 @@ def main(argv: list[str] | None = None) -> int:
     def process(game_arg: str) -> tuple[str, Any]:
         path = Path(game_arg)
         try:
+            game_id = path.stem
+            destination = out_dir / f"{game_id}.json"
+            if args.skip_existing and destination.is_file():
+                return "skip", str(destination)
             game = GameLog.load(path)
             events = [
                 json.loads(line)
@@ -415,6 +425,11 @@ def main(argv: list[str] | None = None) -> int:
                         "game": game_id,
                         "decisions": 0,
                         "skipped": skipped,
+                    }, ensure_ascii=False), flush=True)
+                elif status == "skip":
+                    print(json.dumps({
+                        "game": Path(payload).stem,
+                        "skipped": "existing sidecar",
                     }, ensure_ascii=False), flush=True)
                 else:
                     print(json.dumps({"game": payload[0], "error": payload[1]}, ensure_ascii=False), flush=True)
